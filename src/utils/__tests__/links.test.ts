@@ -1,5 +1,4 @@
-jest.mock("react-native", () => ({ Platform: { OS: "ios" } }));
-jest.mock("react-native-device-info", () => ({}));
+jest.mock("react-native", () => ({}));
 
 import { getNavigationAction } from "../links";
 

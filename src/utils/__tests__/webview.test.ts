@@ -14,7 +14,8 @@ jest.mock("react-native-device-info", () => ({
 import { Platform } from "react-native";
 import { SDK_VERSION } from "../../constants/version";
 import { InternalCustomerlySettings } from "../../typings/customerly-settings";
-import { createHTML, isMessengerUrl, onlyInMessengerPage } from "../webview";
+import { isMessengerUrl } from "../url";
+import { createHTML, onlyInMessengerPage } from "../webview";
 
 const OPTIONS = { bridgeToken: "TOKEN" };
 
@@ -70,30 +71,91 @@ describe("createHTML", () => {
     expect(html).toContain("data: {status: failure && failure.status, message: failure && failure.message}");
   });
 
-  describe("session reset", () => {
-    it("is left out by default", async () => {
-      expect(await createHTML({ app_id: "APP" }, OPTIONS)).not.toContain("customerly_jwt");
-    });
+  describe("stored session", () => {
+    const token = (iat: number) => `h.${Buffer.from(JSON.stringify({ iat })).toString("base64url")}.s`;
 
-    it("empties every session cookie and confirms, before the messenger loads", async () => {
-      const html = await createHTML({ app_id: "APP" }, { ...OPTIONS, resetSession: true });
+    const loadPage = async (cookies: Record<string, string>, storage: Record<string, string>, resetSession = false) => {
+      const html = await createHTML({ app_id: "APP" }, { ...OPTIONS, resetSession });
       const script = html.slice(html.indexOf("<script>") + 8, html.indexOf("!function"));
-      const cookies: string[] = [];
-      const postMessage = jest.fn();
       const document = {
+        get cookie() {
+          return Object.entries(cookies)
+            .map(([name, value]) => `${name}=${value}`)
+            .join("; ");
+        },
         set cookie(value: string) {
-          cookies.push(value);
+          const [name, content] = value.split(";")[0].split("=");
+          cookies[name] = content;
         },
       };
-      new Function("document", "window", script)(document, { ReactNativeWebView: { postMessage } });
+      const localStorage = Object.create({
+        getItem: (key: string) => storage[key] ?? null,
+        setItem: (key: string, value: string) => void (storage[key] = value),
+        removeItem: (key: string) => delete storage[key],
+      });
+      Object.keys(storage).forEach((key) => (localStorage[key] = storage[key]));
+      const postMessage = jest.fn();
+      new Function("document", "window", "localStorage", script)(
+        document,
+        { ReactNativeWebView: { postMessage } },
+        localStorage,
+      );
+      return postMessage;
+    };
 
-      expect(cookies.map((cookie) => cookie.split(";")[0])).toEqual([
-        "customerly_jwt=",
-        "customerly_lead_hash=",
-        "customerly_identity=",
-      ]);
+    it("is kept by default", async () => {
+      const cookies = { customerly_jwt: token(100) };
+      const postMessage = await loadPage(cookies, {});
+      expect(cookies.customerly_jwt).toBe(token(100));
+      expect(postMessage).not.toHaveBeenCalled();
+    });
+
+    it("is emptied by a reset, with the messenger's own storage, and confirmed", async () => {
+      const cookies = { customerly_jwt: token(100), customerly_lead_hash: "x", customerly_identity: "x", host: "kept" };
+      const storage = { "customerly_messenger/stats": "x", host: "kept" };
+      const postMessage = await loadPage(cookies, storage, true);
+
+      expect(cookies).toEqual({
+        customerly_jwt: "",
+        customerly_lead_hash: "",
+        customerly_identity: "",
+        customerly_sid: "",
+        host: "kept",
+      });
+      expect(storage).toEqual({ "customerly_sdk/session_ended_at": "100", host: "kept" });
       expect(postMessage).toHaveBeenCalledWith('{"type":"sessionReset","token":"TOKEN"}');
     });
+
+    it("is refused when a token from before the logout comes back, and kept when it is newer", async () => {
+      const storage = {};
+      await loadPage({ customerly_jwt: token(100) }, storage, true);
+
+      const restored = { customerly_jwt: token(100), customerly_identity: "a" };
+      await loadPage(restored, storage);
+      expect(restored).toMatchObject({ customerly_jwt: "", customerly_identity: "" });
+
+      const next = { customerly_jwt: token(101) };
+      await loadPage(next, storage);
+      expect(next.customerly_jwt).toBe(token(101));
+    });
+  });
+
+  it("reports a launcher that cannot be downloaded", async () => {
+    const html = await createHTML({ app_id: "APP" }, OPTIONS);
+    const script = html.slice(html.indexOf("<script>") + 8, html.lastIndexOf("</script>"));
+    const postMessage = jest.fn();
+    const launcher: { onerror?: () => void } = {};
+    const window = { ReactNativeWebView: { postMessage } } as Record<string, unknown>;
+    const document = {
+      cookie: "",
+      createElement: () => launcher,
+      getElementsByTagName: () => [{ parentNode: { insertBefore: () => {} } }],
+    };
+    // The snippet defines `customerly` on window, where the rest of the script reads it as a global.
+    new Function("window", "document", `with (window) { ${script} }`)(window, document);
+    launcher.onerror?.();
+
+    expect(postMessage).toHaveBeenCalledWith('{"type":"onLauncherLoadFailed","token":"TOKEN"}');
   });
 
   describe("script-tag safety (XSS)", () => {
@@ -122,7 +184,7 @@ describe("bridge token", () => {
     const html = await createHTML({ app_id: "APP" }, OPTIONS);
     const postMessage = jest.fn();
     const window = { ReactNativeWebView: { postMessage } };
-    const helper = html.slice(html.indexOf("function _customerlyPost"), html.indexOf("!function"));
+    const helper = html.slice(html.indexOf("function _customerlyPost"), html.indexOf("function _customerlyTokenDates"));
     new Function("window", `${helper}; _customerlyPost({type: "x", token: "forged"})`)(window);
 
     expect(postMessage).toHaveBeenCalledWith('{"type":"x","token":"TOKEN"}');

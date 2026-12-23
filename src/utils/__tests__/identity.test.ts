@@ -1,5 +1,5 @@
 import { InternalCustomerlySettings } from "../../typings/customerly-settings";
-import { clearIdentity, isDifferentUser, isIdentified, mergeSettings } from "../identity";
+import { clearIdentity, isAnotherIdentity, isDifferentUser, isIdentified, mergeSettings } from "../identity";
 
 const userA: InternalCustomerlySettings = {
   app_id: "APP",
@@ -37,6 +37,26 @@ describe("isDifferentUser", () => {
 
   it("does not see an anonymous visitor who logs in as another user", () => {
     expect(isDifferentUser({ app_id: "APP" }, userA)).toBe(false);
+  });
+});
+
+describe("isAnotherIdentity", () => {
+  const onlyId = { app_id: "APP", user_id: "A" };
+  const onlyEmail = { app_id: "APP", email: "b@example.com" };
+
+  it("sees users with no identifier in common as different", () => {
+    expect(isAnotherIdentity(onlyId, onlyEmail)).toBe(true);
+    expect(isAnotherIdentity(onlyEmail, onlyId)).toBe(true);
+  });
+
+  it("follows the rule of isDifferentUser when they have one", () => {
+    expect(isAnotherIdentity(userA, onlyId)).toBe(false);
+    expect(isAnotherIdentity(userA, onlyEmail)).toBe(true);
+  });
+
+  it("does not see an anonymous visitor as another user", () => {
+    expect(isAnotherIdentity({ app_id: "APP" }, onlyId)).toBe(false);
+    expect(isAnotherIdentity(onlyId, { app_id: "APP" })).toBe(false);
   });
 });
 

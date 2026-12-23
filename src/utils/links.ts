@@ -1,10 +1,13 @@
 import { Linking } from "react-native";
-import { isMessengerUrl } from "./webview";
+import { isMessengerUrl, MESSENGER_URL } from "./url";
 
 export type NavigationRequest = {
   url: string;
   isTopFrame?: boolean;
 };
+
+/** Returns `true` when the host app handled the link. */
+export type LinkPressHandler = (url: string) => boolean | void;
 
 /** What to do with a navigation: let the WebView load it, hand it to the OS, or drop it. */
 export type NavigationAction = "load" | "openExternally" | "block";
@@ -30,26 +33,43 @@ export const getNavigationAction = ({ url, isTopFrame }: NavigationRequest): Nav
   return EXTERNAL_SCHEMES.includes(scheme) ? "openExternally" : "block";
 };
 
-/** Applies {@link getNavigationAction} and tells the WebView whether to load the URL itself. */
-export const handleNavigationRequest = (request: NavigationRequest): boolean => {
-  const { url } = request;
-  const action = getNavigationAction(request);
+const isHandledByHost = (url: string, onLinkPress?: LinkPressHandler): boolean => {
+  try {
+    return onLinkPress?.(url) === true;
+  } catch (error) {
+    if (__DEV__) {
+      console.warn("[Customerly] The onLinkPress handler threw.", error);
+    }
+    return false;
+  }
+};
 
+const applyAction = (action: NavigationAction, url: string, onLinkPress?: LinkPressHandler): void => {
   if (action === "block" && __DEV__) {
     console.warn(`[Customerly] Blocked the navigation to "${url}".`);
   }
 
-  if (action === "openExternally") {
+  if (action === "openExternally" && !isHandledByHost(url, onLinkPress)) {
     Linking.openURL(url).catch((error) => {
       if (__DEV__) {
         console.warn(`[Customerly] Could not open "${url}".`, error);
       }
     });
   }
+};
+
+/** Applies {@link getNavigationAction} and tells the WebView whether to load the URL itself. */
+export const handleNavigationRequest = (request: NavigationRequest, onLinkPress?: LinkPressHandler): boolean => {
+  const action = getNavigationAction(request);
+  applyAction(action, request.url, onLinkPress);
 
   return action === "load";
 };
 
-export const handleOpenWindow = ({ nativeEvent }: { nativeEvent: { targetUrl: string } }): void => {
-  handleNavigationRequest({ url: nativeEvent.targetUrl });
-};
+/**
+ * Same rule for a link that opens a new window, which the WebView never loads. The address of the
+ * messenger page is then the Customerly website; with a `#` it is an anchor inside an article, and
+ * stays without effect.
+ */
+export const handleNewWindow = (url: string, onLinkPress?: LinkPressHandler): void =>
+  applyAction(url === MESSENGER_URL ? "openExternally" : getNavigationAction({ url }), url, onLinkPress);
