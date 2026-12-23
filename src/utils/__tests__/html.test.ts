@@ -73,6 +73,28 @@ describe("abstractify", () => {
     });
   });
 
+  describe("long and malformed input", () => {
+    it.each(["<", "&lt;", "&", "</a", "<br "])("handles a very long run of %p quickly", (chunk) => {
+      const startedAt = Date.now();
+      abstractify(chunk.repeat(100_000));
+      expect(Date.now() - startedAt).toBeLessThan(500);
+    });
+
+    it("still finds the text after a long opening tag", () => {
+      expect(abstractify(`<p style="${"a".repeat(2000)}">Hello</p>`)).toBe("Hello");
+    });
+
+    it("does not show markup when the cut falls inside a tag", () => {
+      const image = `<img src="data:image/png;base64,${"a".repeat(10_000)}">`;
+      expect(abstractify(image)).toBe("🖼 Image");
+      expect(abstractify(`<p>Look</p>${image}`)).toBe("Look");
+    });
+
+    it("decodes an entity that follows a bare ampersand", () => {
+      expect(abstractify("a & b &lt; c")).toBe("a & b < c");
+    });
+  });
+
   it("preserves unicode and emoji content", () => {
     expect(abstractify("<p>café 🚀 日本語</p>")).toBe("café 🚀 日本語");
   });
