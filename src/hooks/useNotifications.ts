@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo } from "react";
+import { RefObject, useCallback, useEffect, useMemo, useRef } from "react";
 import {
   ANDROID_IMPORTANCE_HIGH,
   AUTHORIZATION_STATUS_AUTHORIZED,
@@ -7,23 +7,26 @@ import {
   EVENT_TYPE_ACTION_PRESS,
   EVENT_TYPE_PRESS,
   NOTIFICATION_ANDROID_PRESS_ACTION_ID,
+  NOTIFICATION_ID_PREFIX,
 } from "../constants/notifications";
 import { Customerly } from "../Customerly";
 import { InternalCustomerlySettings } from "../typings/customerly-settings";
 import { Message } from "../typings/message";
 import { InjectedNotification, NotificationsModule } from "../typings/notifications";
 import { abstractify } from "../utils/html";
+import { generateRandomString } from "../utils/string";
 
 type UseNotificationsProps = {
   notificationsModule?: NotificationsModule;
   notificationChannelId?: string;
   notificationChannelName?: string;
-  settings?: InternalCustomerlySettings;
+  settingsRef?: RefObject<InternalCustomerlySettings>;
 };
 
 type UseNotificationsPayload = {
   sendNotificationForNewMessage: (message: Message) => Promise<void>;
   requestNotificationPermissionIfNeeded: () => Promise<void>;
+  cancelNotifications: () => Promise<void>;
 };
 
 const isMessage = (data: unknown): data is Message => {
@@ -52,8 +55,10 @@ export const useNotifications = ({
   notificationsModule,
   notificationChannelId = DEFAULT_NOTIFICATION_CHANNEL_ID,
   notificationChannelName = DEFAULT_NOTIFICATION_CHANNEL_NAME,
-  settings,
+  settingsRef,
 }: UseNotificationsProps = {}): UseNotificationsPayload => {
+  const sessionRef = useRef(0);
+
   const handleNotificationPress = (notification: InjectedNotification) => {
     if (isMessage(notification.data)) {
       Customerly.navigateToConversation(notification.data.conversationId);
@@ -109,7 +114,8 @@ export const useNotifications = ({
         return;
       }
 
-      const notificationSetup = settings?.getNotificationSetup?.(message) ?? { shouldShow: true };
+      const session = sessionRef.current;
+      const notificationSetup = settingsRef?.current.getNotificationSetup?.(message) ?? { shouldShow: true };
 
       if (!notificationSetup?.shouldShow) {
         return;
@@ -126,7 +132,14 @@ export const useNotifications = ({
         importance: ANDROID_IMPORTANCE_HIGH,
       });
 
+      if (session !== sessionRef.current) {
+        return;
+      }
+
+      const notificationId = `${NOTIFICATION_ID_PREFIX}${generateRandomString(16)}`;
+
       await notificationsModule.displayNotification({
+        id: notificationId,
         title: notificationSetup.title ?? abstractify(message.message),
         body: notificationSetup.body,
         data: message,
@@ -136,12 +149,35 @@ export const useNotifications = ({
           importance: ANDROID_IMPORTANCE_HIGH,
         },
       });
+
+      // The user may have logged out while the notification was being posted.
+      if (session !== sessionRef.current) {
+        await notificationsModule.cancelDisplayedNotification?.(notificationId);
+      }
     },
-    [notificationChannelId, notificationChannelName, notificationsModule, settings],
+    [notificationChannelId, notificationChannelName, notificationsModule, settingsRef],
   );
 
+  const cancelNotifications = useCallback(async () => {
+    sessionRef.current += 1;
+
+    try {
+      const notifications = (await notificationsModule?.getDisplayedNotifications?.()) ?? [];
+
+      await Promise.all(
+        notifications.map(({ id }) =>
+          id?.startsWith(NOTIFICATION_ID_PREFIX) ? notificationsModule?.cancelDisplayedNotification?.(id) : undefined,
+        ),
+      );
+    } catch (error) {
+      if (__DEV__) {
+        console.warn("[Customerly] Could not remove the notifications of the previous user.", error);
+      }
+    }
+  }, [notificationsModule]);
+
   return useMemo(
-    () => ({ sendNotificationForNewMessage, requestNotificationPermissionIfNeeded }),
-    [sendNotificationForNewMessage, requestNotificationPermissionIfNeeded],
+    () => ({ sendNotificationForNewMessage, requestNotificationPermissionIfNeeded, cancelNotifications }),
+    [sendNotificationForNewMessage, requestNotificationPermissionIfNeeded, cancelNotifications],
   );
 };

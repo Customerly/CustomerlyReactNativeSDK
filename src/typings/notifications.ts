@@ -30,6 +30,7 @@ export type NotificationsModule = {
   requestPermission(): Promise<{ authorizationStatus: number }>;
   createChannel(channel: { id: string; name: string; importance?: number }): Promise<string>;
   displayNotification(notification: {
+    id?: string;
     title?: string;
     body?: string;
     data?: { [key: string]: string | number | object };
@@ -43,4 +44,7 @@ export type NotificationsModule = {
     observer: (event: { type: number; detail: { notification?: InjectedNotification } }) => void,
   ): () => void;
   getInitialNotification(): Promise<{ notification: InjectedNotification } | null>;
+  /** Optional: with {@link cancelDisplayedNotification}, removes the user's notifications on logout. */
+  getDisplayedNotifications?(): Promise<{ id?: string }[]>;
+  cancelDisplayedNotification?(notificationId: string): Promise<void>;
 };
