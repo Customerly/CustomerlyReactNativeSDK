@@ -226,7 +226,17 @@ const myNotifications: NotificationsModule = {
 };
 ```
 
-The numeric values mirror the notifee enums the contract was modelled on: `authorizationStatus: 1` means authorized, and event `type: 1` (press) or `2` (action press) is what routes a tap back into the messenger. The `data` you attach in `displayNotification` must be handed back unchanged on tap — that is how the SDK knows which conversation to open.
+The numeric values mirror the notifee enums the contract was modelled on: `authorizationStatus: 1` means authorized, and event `type: 1` (press) or `2` (action press) is what routes a tap back into the messenger. The `data` you attach in `displayNotification` must be handed back unchanged on tap — that is how the SDK knows which conversation to open. `getDisplayedNotifications` must return the same `id` that `displayNotification` received: the SDK uses it to remove only its own notifications.
+
+## Migrating from v2.x
+
+v3 ends the session of a user as soon as they log out or another user takes over. The API is the same, but the behavior changes:
+
+- **`logout()` closes the chat and reloads the messenger.** `onChatClosed` fires only if the chat was open.
+- **The identity props are followed after mount.** If `userId` and `email` become `undefined` for a moment, for example while your user loads, the user is logged out of the messenger until they are back. Keep the previous values, or mount the provider once the user is known.
+- **`update({ email })` with another email and no `userId` is another user.** If your users can change their email, always pass `userId` too.
+- **Calls made before the messenger is ready wait for it** instead of being dropped. Calls that open something are dropped if the chat is hidden meanwhile or after a minute, and only the last 30 events and attributes are kept. `getUnreadMessagesCount` and `getUnreadConversationsCount` wait up to 10 seconds, then reject.
+- **`back()` closes the chat** when the messenger is not ready.
 
 ## Migrating from v1.x
 
@@ -270,21 +280,21 @@ You can also now drop `@notifee/react-native` entirely if your app handles push 
 | `contrastColor`           | `string`              | No       | The contrast color                                                                                                                                  | The messenger contrast color configured in your project settings |
 | `attachmentsAvailable`    | `boolean`             | No       | Whether attachments are available                                                                                                                   | `true`                                                           |
 
-`userId`, `email` and `emailHash` are followed after mount: when they change to another user the messenger starts a new session for that user, and when they are all removed it logs out. `name` is applied together with them, so change them in the same render. Every other prop is read once; use [`update`](#update) to change it later.
+`userId`, `email` and `emailHash` are followed after mount: when they change to another user the messenger starts a new session for that user, and when they are all removed it logs out. `name`, `attributes` and `company` are applied together with them, so change them in the same render. The identity props are read as the whole identity: going from only an `email` to only a `userId` is a switch to another user. `colorScheme` and the notification props are always followed, and another `appId` mounts a new messenger. Every other setting is read once; use [`update`](#update) to change it later.
 
 ### Initialization and Configuration
 
 #### update
 
-Updates the Customerly SDK settings in place, without restarting the messenger session (the current conversation and state are preserved).
+Updates the Customerly SDK settings. For the same user it works in place, without restarting the messenger session (the current conversation and state are preserved).
 
 ```tsx
 Customerly.update({ appId: "YOUR_APP_ID" });
 ```
 
-> **Note:** `update` no longer reloads the messenger. If you need a fresh session (the previous behavior), call [`reset`](#reset) — on its own, or after `update` to apply new settings and then restart.
+> **Note:** for the same user, `update` does not reload the messenger. If you need a fresh session (the previous behavior), call [`reset`](#reset) — on its own, or after `update` to apply new settings and then restart.
 
-When `userId` (or `email`, if either side has no `userId`) belongs to **another user**, `update` ends the session of the previous user and reloads the messenger with the new settings only. Fields you omit are otherwise left unchanged, so pass `userId` when a user changes their email, or the new email reads as another user. Omitting the identity does **not** log the user out: call [`logout`](#logout) for that.
+When `userId` (or `email`, if either side has no `userId`) belongs to **another user**, `update` ends the session of the previous user and reloads the messenger with the new settings only. Fields you omit are otherwise left unchanged, so pass `userId` when a user changes their email, or the new email reads as another user. Omitting the identity does **not** log the user out: call [`logout`](#logout) for that. Call it also before you switch between a user you know only by `email` and one you know only by `userId`: with nothing in common to compare, `update` treats them as the same person.
 
 #### reset
 
@@ -336,7 +346,7 @@ Customerly.back();
 
 #### logout
 
-Logs out the current user: closes the messenger, forgets the user's data, ends the stored session and removes the notifications the SDK posted. Call it whenever your user signs out, so the next person who uses the device cannot see their conversations. It is safe to call at any time, even offline or while the messenger is loading.
+Logs out the current user: closes the messenger, forgets the user's data, ends the stored session and removes the notifications the SDK posted (if your `notificationsModule` has `getDisplayedNotifications` and `cancelDisplayedNotification`). `onChatClosed` fires if the chat was open. Call it whenever your user signs out, so the next person who uses the device cannot see their conversations. It is safe to call at any time, even offline or while the messenger is loading.
 
 ```tsx
 Customerly.logout();
@@ -457,7 +467,7 @@ Customerly.setOnSurveyPresented((survey) => {});
 Customerly.setOnSurveyRejected(() => {});
 ```
 
-`setOnMessengerLoadFailed` fires when the messenger can't start, so it never appears. `status` is the HTTP status (`undefined` on network errors): a `401` usually means identity verification is enabled and `emailHash` is missing or invalid.
+`setOnMessengerLoadFailed` fires when the messenger can't start, so it never appears. When it could not be downloaded, the SDK tries again at the next `show()` or when the app returns to the foreground. `status` is the HTTP status (`undefined` on network errors): a `401` usually means identity verification is enabled and `emailHash` is missing or invalid.
 
 All public types (`CustomerlySettings`, `Message`, `Survey`, `RealtimeCall`, `HelpCenterArticle`, `AttachmentPayload`, `NotificationSetup`, `NotificationsModule`, callback payload types, etc.) are exported from the package root for typing your handlers:
 

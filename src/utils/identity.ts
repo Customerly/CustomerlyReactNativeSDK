@@ -1,4 +1,4 @@
-import { InternalCustomerlySettings } from "../typings/customerly-settings";
+import { CustomerlySettings, InternalCustomerlySettings } from "../typings/customerly-settings";
 
 const IDENTITY_KEYS: readonly string[] = [
   "user_id",
@@ -9,6 +9,17 @@ const IDENTITY_KEYS: readonly string[] = [
   "company",
   "events",
 ] satisfies (keyof InternalCustomerlySettings)[];
+
+/** The props that describe the user. `events` is left out: sending it again would track the events twice. */
+export const pickUserProps = ({
+  appId,
+  userId,
+  email,
+  emailHash,
+  name,
+  attributes,
+  company,
+}: CustomerlySettings): CustomerlySettings => ({ appId, userId, email, emailHash, name, attributes, company });
 
 const normalizeId = (id?: string) => (id ? String(id).trim() : undefined);
 const normalizeEmail = (email?: string) => email?.trim().toLowerCase();
@@ -29,6 +40,15 @@ export const isDifferentUser = (current: InternalCustomerlySettings, next: Inter
   }
 
   return false;
+};
+
+/**
+ * For a `next` that is the whole identity and not a partial update: two identified users with no
+ * identifier in common are different users too.
+ */
+export const isAnotherIdentity = (current: InternalCustomerlySettings, next: InternalCustomerlySettings): boolean => {
+  const isComparable = (!!current.user_id && !!next.user_id) || (!!current.email && !!next.email);
+  return isComparable ? isDifferentUser(current, next) : isIdentified(current) && isIdentified(next);
 };
 
 export const clearIdentity = (settings: InternalCustomerlySettings): InternalCustomerlySettings =>

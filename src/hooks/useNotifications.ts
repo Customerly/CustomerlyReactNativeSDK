@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { RefObject, useCallback, useEffect, useMemo, useRef } from "react";
 import {
   ANDROID_IMPORTANCE_HIGH,
   AUTHORIZATION_STATUS_AUTHORIZED,
@@ -20,7 +20,7 @@ type UseNotificationsProps = {
   notificationsModule?: NotificationsModule;
   notificationChannelId?: string;
   notificationChannelName?: string;
-  settings?: InternalCustomerlySettings;
+  settingsRef?: RefObject<InternalCustomerlySettings>;
 };
 
 type UseNotificationsPayload = {
@@ -55,7 +55,7 @@ export const useNotifications = ({
   notificationsModule,
   notificationChannelId = DEFAULT_NOTIFICATION_CHANNEL_ID,
   notificationChannelName = DEFAULT_NOTIFICATION_CHANNEL_NAME,
-  settings,
+  settingsRef,
 }: UseNotificationsProps = {}): UseNotificationsPayload => {
   const sessionRef = useRef(0);
 
@@ -115,7 +115,7 @@ export const useNotifications = ({
       }
 
       const session = sessionRef.current;
-      const notificationSetup = settings?.getNotificationSetup?.(message) ?? { shouldShow: true };
+      const notificationSetup = settingsRef?.current.getNotificationSetup?.(message) ?? { shouldShow: true };
 
       if (!notificationSetup?.shouldShow) {
         return;
@@ -155,7 +155,7 @@ export const useNotifications = ({
         await notificationsModule.cancelDisplayedNotification?.(notificationId);
       }
     },
-    [notificationChannelId, notificationChannelName, notificationsModule, settings],
+    [notificationChannelId, notificationChannelName, notificationsModule, settingsRef],
   );
 
   const cancelNotifications = useCallback(async () => {

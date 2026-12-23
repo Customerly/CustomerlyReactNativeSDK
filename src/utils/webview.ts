@@ -13,17 +13,50 @@ import { InternalCustomerlySettings } from "../typings/customerly-settings";
  */
 const embedJsonForScript = (data: unknown): string => JSON.stringify(data).split("<").join("\\u003c");
 
-const SESSION_COOKIES = ["customerly_jwt", "customerly_lead_hash", "customerly_identity"];
+const TOKEN_COOKIES = ["customerly_jwt", "customerly_lead_hash"];
+const SESSION_COOKIES = [...TOKEN_COOKIES, "customerly_identity", "customerly_sid"];
 
-// Emptied, not deleted: on iOS a WebView of the host app with shared cookies copies cookies to the
-// app's storage but not their deletion, so a deleted session could come back.
-export const EMPTY_SESSION_COOKIES_SCRIPT = `
-      ${JSON.stringify(SESSION_COOKIES)}.forEach(function(name) {
-        document.cookie = name + "=; path=/; domain=customerly.io; max-age=31536000; SameSite=None; Secure";
-      });
+// Cookies are emptied, not deleted: on iOS a WebView of the host app with shared cookies copies
+// cookies to the app's storage but not their deletion. A copy made before the logout can still come
+// back, so the issue date of the ended tokens is kept, and a token that is not newer is refused.
+const SESSION_SCRIPT = `
+      function _customerlyTokenDates() {
+        return ${JSON.stringify(TOKEN_COOKIES)}.map(function(name) {
+          try {
+            var cookie = document.cookie.split("; ").filter(function(entry) { return entry.indexOf(name + "=") === 0; })[0];
+            var payload = cookie.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+            return Number(JSON.parse(atob(payload)).iat) || 0;
+          } catch (error) {
+            return 0;
+          }
+        }).filter(Boolean);
+      }
+
+      function _customerlyEndSession() {
+        var dates = _customerlyTokenDates();
+        ${JSON.stringify(SESSION_COOKIES)}.forEach(function(name) {
+          document.cookie = name + "=; path=/; domain=customerly.io; max-age=31536000; SameSite=None; Secure";
+        });
+        try {
+          Object.keys(localStorage).forEach(function(key) {
+            if (key.indexOf("customerly_messenger/") === 0) localStorage.removeItem(key);
+          });
+          if (dates.length) {
+            localStorage.setItem("customerly_sdk/session_ended_at", String(Math.max.apply(null, dates)));
+          }
+        } catch (error) {}
+      }
+
+      try {
+        var _customerlyEndedAt = Number(localStorage.getItem("customerly_sdk/session_ended_at")) || 0;
+        if (_customerlyTokenDates().some(function(date) { return date <= _customerlyEndedAt; })) _customerlyEndSession();
+      } catch (error) {}
 `;
 
-const RESET_SESSION_SCRIPT = `${EMPTY_SESSION_COOKIES_SCRIPT}
+export const END_SESSION_SCRIPT = "window._customerlyEndSession && window._customerlyEndSession(); true;";
+
+const RESET_SESSION_SCRIPT = `
+      _customerlyEndSession();
       window.ReactNativeWebView && window.ReactNativeWebView.postMessage(JSON.stringify({type: "sessionReset"}));
 `;
 
@@ -63,8 +96,8 @@ export const createHTML = async (
     <style>html,body{margin:0;padding:0;height:100%;overflow:hidden;}</style>
   </head>
   <body>
-    <script>${resetSession ? RESET_SESSION_SCRIPT : ""}
-      !function(){var e=window,i=document,t="customerly",n="queue",o="load",r="settings",u=e[t]=e[t]||[];if(u.t){return void u.i("[customerly] SDK already initialized. Snippet included twice.")}u.t=!0;u.loaded=!1;u.o=["event","attribute","update","show","hide","open","close"];u[n]=[];u.i=function(t){e.console&&!u.debug&&console.error&&console.error(t)};u.u=function(e){return function(){var t=Array.prototype.slice.call(arguments);return t.unshift(e),u[n].push(t),u}};u[o]=function(t){u[r]=t||{};if(u.loaded){return void u.i("[customerly] SDK already loaded. Use \`customerly.update\` to change settings.")}u.loaded=!0;var e=i.createElement("script");e.type="text/javascript",e.async=!0,e.src="https://messenger.customerly.io/launcher.js";var n=i.getElementsByTagName("script")[0];n.parentNode.insertBefore(e,n)};u.o.forEach(function(t){u[t]=u.u(t)})}();
+    <script>${SESSION_SCRIPT}${resetSession ? RESET_SESSION_SCRIPT : ""}
+      !function(){var e=window,i=document,t="customerly",n="queue",o="load",r="settings",u=e[t]=e[t]||[];if(u.t){return void u.i("[customerly] SDK already initialized. Snippet included twice.")}u.t=!0;u.loaded=!1;u.o=["event","attribute","update","show","hide","open","close"];u[n]=[];u.i=function(t){e.console&&!u.debug&&console.error&&console.error(t)};u.u=function(e){return function(){var t=Array.prototype.slice.call(arguments);return t.unshift(e),u[n].push(t),u}};u[o]=function(t){u[r]=t||{};if(u.loaded){return void u.i("[customerly] SDK already loaded. Use \`customerly.update\` to change settings.")}u.loaded=!0;var e=i.createElement("script");e.type="text/javascript",e.async=!0,e.src="https://messenger.customerly.io/launcher.js",e.onerror=function(){u.onLauncherLoadFailed&&u.onLauncherLoadFailed()};var n=i.getElementsByTagName("script")[0];n.parentNode.insertBefore(e,n)};u.o.forEach(function(t){u[t]=u.u(t)})}();
 
       // Register callbacks
       customerly.onMessengerInitialized = function() {
@@ -76,6 +109,10 @@ export const createHTML = async (
           type: "onMessengerLoadFailed",
           data: {status: failure && failure.status, message: failure && failure.message}
         }));
+      };
+
+      customerly.onLauncherLoadFailed = function() {
+        window.ReactNativeWebView.postMessage(JSON.stringify({type: "onLauncherLoadFailed"}));
       };
 
       customerly.onChatClosed = function() {
