@@ -418,6 +418,8 @@ const Messenger = forwardRef<SdkMethods, MessengerProps>(
                 key={webViewKey}
                 allowFileAccess
                 domStorageEnabled
+                // On by default on Android, where embedded pages would inherit the host app's location permission.
+                geolocationEnabled={false}
                 javaScriptEnabled
                 incognito={false}
                 mediaPlaybackRequiresUserAction={false}
