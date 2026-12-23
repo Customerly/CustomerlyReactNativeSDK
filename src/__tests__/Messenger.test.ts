@@ -51,6 +51,7 @@ jest.mock("react-native-webview", () => {
 
 import { createElement, createRef } from "react";
 import { act, create, ReactTestRenderer, TestRendererOptions } from "react-test-renderer";
+import { Customerly } from "../Customerly";
 import Messenger, { MessengerProps } from "../Messenger";
 import { NotificationsModule } from "../typings/notifications";
 import { SdkMethods } from "../typings/sdk-methods";
@@ -91,9 +92,11 @@ describe("Messenger session", () => {
     act(async () => renderer.update(createElement(Messenger, { ...props, ref })));
   const webView = () => renderer.root.findByType("MockWebView" as never);
   const html = (): string => webView().props.source.html;
+  const token = (): string => html().match(/token: "(\w+)"/)![1];
+  const postRaw = (message: object) =>
+    act(async () => void webView().props.onMessage({ nativeEvent: { data: JSON.stringify(message) } }));
   // Not awaited: the handler may be waiting for the notification module.
-  const post = (type: string, data?: unknown) =>
-    act(async () => void webView().props.onMessage({ nativeEvent: { data: JSON.stringify({ type, data }) } }));
+  const post = (type: string, data?: unknown) => postRaw({ type, data, token: token() });
   const injected = (text: string): string[] =>
     mockInjectJavaScript.mock.calls.flat().filter((script: string) => script.includes(text));
   const isVisible = (): boolean =>
@@ -221,11 +224,91 @@ describe("Messenger session", () => {
   it("ignores the messages of a page that was replaced", async () => {
     await render(userA);
     const { onMessage } = webView().props;
+    const oldToken = token();
     await run((sdk) => sdk.logout());
-    await act(async () => onMessage({ nativeEvent: { data: '{"type":"sessionReset"}' } }));
+    await act(async () =>
+      onMessage({ nativeEvent: { data: JSON.stringify({ type: "sessionReset", token: oldToken }) } }),
+    );
     await run((sdk) => sdk.reset());
 
     expect(html()).toContain(RESET_MARKER);
+  });
+
+  it.each([undefined, "guess"])("ignores a message from an embedded frame (token %p)", async (forgedToken) => {
+    await render(userA);
+    const onLeadGenerated = jest.fn();
+    await run((sdk) => sdk.setOnLeadGenerated(onLeadGenerated));
+    const data = JSON.stringify({ type: "onLeadGenerated", data: { email: "x@example.com" }, token: forgedToken });
+    await act(async () => webView().props.onMessage({ nativeEvent: { data } }));
+    expect(onLeadGenerated).not.toHaveBeenCalled();
+
+    await post("onLeadGenerated", { email: "x@example.com" });
+    expect(onLeadGenerated).toHaveBeenCalledWith("x@example.com");
+  });
+
+  it("goes back to the messenger when another page takes over the WebView", async () => {
+    await render(userA);
+    const oldToken = token();
+    for (const url of ["https://customerly.io/", "about:blank"]) {
+      await act(async () => webView().props.onNavigationStateChange({ url }));
+      expect(token()).toBe(oldToken);
+    }
+
+    await act(async () => webView().props.onNavigationStateChange({ url: "https://example.com/" }));
+    expect(token()).not.toBe(oldToken);
+  });
+
+  it("counts one takeover once, however many events it reports", async () => {
+    await render(userA);
+    const { onNavigationStateChange } = webView().props;
+    await act(async () => onNavigationStateChange({ url: "https://example.com/" }));
+    const rebuilt = token();
+    await act(async () => onNavigationStateChange({ url: "https://example.com/" }));
+    await post("onMessengerInitialized");
+    await run((sdk) => {
+      sdk.navigateToConversation(7);
+      sdk.show(true);
+    });
+
+    expect(token()).toBe(rebuilt);
+    expect(injected("navigateToConversation")).toHaveLength(1);
+  });
+
+  it("leaves a page that took over again within 30 seconds, and can be closed meanwhile", async () => {
+    await render(userA);
+    await run((sdk) => sdk.show());
+    await act(async () => webView().props.onNavigationStateChange({ url: "https://example.com/" }));
+    const second = token();
+    await act(async () => webView().props.onNavigationStateChange({ url: "https://example.com/" }));
+    expect(token()).toBe(second);
+
+    await act(async () => void mockBackListeners.current?.());
+    expect(isVisible()).toBe(false);
+
+    await act(async () => jest.advanceTimersByTime(30_000));
+    expect(token()).not.toBe(second);
+  });
+
+  it("runs calls only in the messenger page", async () => {
+    await render(userA);
+    await post("onMessengerInitialized");
+    await run((sdk) => {
+      sdk.event("guarded");
+      sdk.getUnreadMessagesCount().catch(() => {});
+      sdk.logout();
+    });
+    const scripts = mockInjectJavaScript.mock.calls.flat();
+    expect(scripts).toHaveLength(3);
+
+    const window = { location: { origin: "https://example.com" } };
+    const customerlyPost = jest.fn();
+    for (const script of scripts) {
+      // A call that is not guarded throws, because `customerly` does not exist here, or posts that error.
+      expect(() => new Function("window", "_customerlyPost", script)(window, customerlyPost)).not.toThrow();
+      expect(script).not.toContain(token());
+    }
+    await act(async () => {});
+    expect(customerlyPost).not.toHaveBeenCalled();
   });
 
   it("does not hand a message of the previous user to the host app after the logout", async () => {
@@ -277,7 +360,10 @@ describe("Messenger session", () => {
     expect(mockInjectJavaScript).not.toHaveBeenCalled();
 
     await post("onMessengerInitialized");
-    expect(mockInjectJavaScript.mock.calls.flat()).toEqual(['customerly.event("one")', 'customerly.event("two")']);
+    expect(mockInjectJavaScript.mock.calls.flat()).toEqual([
+      expect.stringContaining('customerly.event("one")'),
+      expect.stringContaining('customerly.event("two")'),
+    ]);
   });
 
   it("follows the identity props", async () => {
@@ -503,11 +589,7 @@ describe("Messenger session", () => {
 
     await post("onMessengerInitialized");
     const [, id] = injected("unreadMessagesCount")[0].match(/id: '(\w+)'/)!;
-    await act(async () =>
-      webView().props.onMessage({
-        nativeEvent: { data: JSON.stringify({ type: "jsInvocationResult", id, result: 3 }) },
-      }),
-    );
+    await postRaw({ type: "jsInvocationResult", id, result: 3, token: token() });
     await expect(count).resolves.toBe(3);
   });
 
@@ -551,5 +633,56 @@ describe("Messenger session", () => {
     await run((sdk) => sdk.logout());
 
     expect(cancelDisplayedNotification.mock.calls).toEqual([["customerly-message-1"]]);
+  });
+
+  it.each([
+    [1, { accountId: 1, message: "hello", conversationId: 7 }],
+    [0, { accountId: 1, message: { text: "hello" }, conversationId: 7 }],
+    [0, { accountId: 1, message: "hello", conversationId: { id: 7 } }],
+    [0, { accountId: 1, message: "hello" }],
+  ])("posts %d notifications for %j", async (times, data) => {
+    const displayNotification = jest.fn(async () => "id");
+    await render({
+      ...userA,
+      notificationsModule: notifications({ displayNotification }),
+    });
+    await post("onNewMessageReceived", data);
+
+    expect(displayNotification).toHaveBeenCalledTimes(times);
+  });
+
+  it.each([
+    [7, { id: "customerly-message-1", data: { conversationId: "7" } }],
+    [7, { id: "from-an-older-version", data: { accountId: 1, message: "hello", conversationId: 7 } }],
+    [undefined, { id: "host-app", data: { conversationId: 7 } }],
+    [undefined, { id: "customerly-message-1", data: { conversationId: "x" } }],
+  ])("opens conversation %p when %j is tapped", async (conversationId, notification) => {
+    const navigate = jest.spyOn(Customerly, "navigateToConversation").mockImplementation(() => {});
+    const show = jest.spyOn(Customerly, "show").mockImplementation(() => {});
+    await render({
+      ...userA,
+      notificationsModule: notifications({ getInitialNotification: async () => ({ notification }) }),
+    });
+
+    expect(navigate.mock.calls).toEqual(conversationId === undefined ? [] : [[conversationId]]);
+    navigate.mockRestore();
+    show.mockRestore();
+  });
+
+  it("gets the result of an async call from a script that uses the page's own bridge function", async () => {
+    await render(userA);
+    await post("onMessengerInitialized");
+    const page = {
+      window: { location: { origin: "https://customerly.io" } },
+      customerly: { unreadMessagesCount: 3 },
+      _customerlyPost: (message: object) =>
+        void webView().props.onMessage({ nativeEvent: { data: JSON.stringify({ ...message, token: token() }) } }),
+    };
+    mockInjectJavaScript.mockImplementationOnce((script: string) => {
+      expect(script).not.toContain(token());
+      new Function(...Object.keys(page), script)(...Object.values(page));
+    });
+
+    await expect(ref.current!.getUnreadMessagesCount()).resolves.toBe(3);
   });
 });

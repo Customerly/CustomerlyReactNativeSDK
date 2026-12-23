@@ -237,6 +237,7 @@ v3 ends the session of a user as soon as they log out or another user takes over
 - **`update({ email })` with another email and no `userId` is another user.** If your users can change their email, always pass `userId` too.
 - **Calls made before the messenger is ready wait for it** instead of being dropped. Calls that open something are dropped if the chat is hidden meanwhile or after a minute, and only the last 30 events and attributes are kept. `getUnreadMessagesCount` and `getUnreadConversationsCount` wait up to 10 seconds, then reject.
 - **`back()` closes the chat** when the messenger is not ready.
+- **Links to other pages of `https://customerly.io`** open in the browser instead of replacing the messenger.
 
 ## Migrating from v1.x
 

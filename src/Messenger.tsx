@@ -16,6 +16,7 @@ import { dispatchBridgeMessage, parseBridgeMessage } from "./utils/messages";
 import { safelyParseNumber } from "./utils/number";
 import { claimSession, confirmSessionReset } from "./utils/session";
 import { getInternalSettings } from "./utils/settings";
+import { isMessengerUrl, MESSENGER_URL } from "./utils/url";
 
 export type MessengerProps = CustomerlySettings & {
   colorScheme?: "light" | "dark";
@@ -104,7 +105,7 @@ const Messenger = forwardRef<SdkMethods, MessengerProps>(
       requireReload,
       handlePageReady,
       handleInvocationResult,
-      handleContentProcessGone,
+      handlePageLost,
     } = bridge;
 
     const show = useCallback(
@@ -352,7 +353,7 @@ const Messenger = forwardRef<SdkMethods, MessengerProps>(
 
     const handleMessage = useCallback(
       async (event: WebViewMessageEvent) => {
-        const message = parseBridgeMessage(event.nativeEvent.data);
+        const message = parseBridgeMessage(event.nativeEvent.data, webViewKey);
 
         // The page may have been replaced already.
         if (!message || !isCurrentPage()) {
@@ -378,11 +379,21 @@ const Messenger = forwardRef<SdkMethods, MessengerProps>(
           }
         }
       },
-      [handleInvocationResult, handleNewMessage, handlePageReady, hide, isCurrentPage, requireReload, show],
+      [handleInvocationResult, handleNewMessage, handlePageReady, hide, isCurrentPage, requireReload, show, webViewKey],
+    );
+
+    // Android lets a navigation through when the JS thread takes too long to refuse it.
+    const handleNavigationStateChange = useCallback(
+      ({ url }: WebViewNavigation) => {
+        if (url && !isMessengerUrl(url)) {
+          handlePageLost();
+        }
+      },
+      [handlePageLost],
     );
 
     const handleShouldStartLoadWithRequest = useCallback((event: WebViewNavigation) => {
-      if (event.url.startsWith("https://customerly.io/") || event.url === "about:blank") {
+      if (isMessengerUrl(event.url)) {
         return true;
       }
 
@@ -425,16 +436,17 @@ const Messenger = forwardRef<SdkMethods, MessengerProps>(
                 mediaPlaybackRequiresUserAction={false}
                 originWhitelist={["*"]}
                 onMessage={handleMessage}
+                onNavigationStateChange={handleNavigationStateChange}
                 onShouldStartLoadWithRequest={handleShouldStartLoadWithRequest}
                 ref={webViewRef}
                 // The document is pinned in `createHTML`, so the outer scroll view has nothing to
                 // scroll and only adds ways to displace the page. Content scrolls web-side.
                 scrollEnabled={false}
                 sharedCookiesEnabled={true}
-                source={{ uri: "https://customerly.io/", baseUrl: "https://customerly.io/", html }}
+                source={{ uri: MESSENGER_URL, baseUrl: MESSENGER_URL, html }}
                 thirdPartyCookiesEnabled={true}
-                onContentProcessDidTerminate={handleContentProcessGone}
-                onRenderProcessGone={handleContentProcessGone}
+                onContentProcessDidTerminate={handlePageLost}
+                onRenderProcessGone={handlePageLost}
               />
             ) : null}
           </KeyboardAvoidingView>

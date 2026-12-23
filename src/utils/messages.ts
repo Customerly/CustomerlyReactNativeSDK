@@ -2,8 +2,15 @@ import { CustomerlyCallbacks } from "../typings/callbacks";
 import { Message } from "../typings/message";
 
 // The page is trusted to send the payloads described in `src/typings`.
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export type BridgeMessage = { type?: string; data?: any; id?: string; result?: unknown; error?: string };
+export type BridgeMessage = {
+  type?: string;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  data?: any;
+  id?: string;
+  result?: unknown;
+  error?: string;
+  token?: string;
+};
 
 export type BridgeMessageHandlers = {
   callbacks: CustomerlyCallbacks;
@@ -16,11 +23,19 @@ export type BridgeMessageHandlers = {
   onNewMessage: (message: Message) => Promise<void>;
 };
 
-/** Parses what the page posted. It also posts messages the SDK does not own, so anything else is ignored. */
-export const parseBridgeMessage = (data: string): BridgeMessage | undefined => {
+/**
+ * Parses what the page posted. Anything without its token is ignored: the messages the SDK does not
+ * own, and those of embedded frames.
+ */
+export const parseBridgeMessage = (data: string, token: string): BridgeMessage | undefined => {
+  // Before parsing, so that a frame that floods the bridge costs little.
+  if (!data.includes(token)) {
+    return undefined;
+  }
+
   try {
-    const message: unknown = JSON.parse(data);
-    return typeof message === "object" && message !== null ? message : undefined;
+    const message: BridgeMessage | null = JSON.parse(data);
+    return message?.token === token ? message : undefined;
   } catch {
     return undefined;
   }

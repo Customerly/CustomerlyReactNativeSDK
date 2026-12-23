@@ -2,6 +2,7 @@ import { Platform } from "react-native";
 import DeviceInfo from "react-native-device-info";
 import { SDK_VERSION } from "../constants/version";
 import { InternalCustomerlySettings } from "../typings/customerly-settings";
+import { MESSENGER_ORIGIN } from "./url";
 
 /**
  * Serializes a value for safe embedding inside an inline `<script>` tag.
@@ -12,6 +13,10 @@ import { InternalCustomerlySettings } from "../typings/customerly-settings";
  * `<` characters in JSON output occur inside quoted string literals.
  */
 const embedJsonForScript = (data: unknown): string => JSON.stringify(data).split("<").join("\\u003c");
+
+/** Guards a script so that it does nothing when another page has taken over the WebView. */
+export const onlyInMessengerPage = (script: string): string =>
+  `if (window.location.origin === "${MESSENGER_ORIGIN}") { ${script} } true;`;
 
 const TOKEN_COOKIES = ["customerly_jwt", "customerly_lead_hash"];
 const SESSION_COOKIES = [...TOKEN_COOKIES, "customerly_identity", "customerly_sid"];
@@ -53,21 +58,26 @@ const SESSION_SCRIPT = `
       } catch (error) {}
 `;
 
-export const END_SESSION_SCRIPT = "window._customerlyEndSession && window._customerlyEndSession(); true;";
+export const END_SESSION_SCRIPT = "window._customerlyEndSession && window._customerlyEndSession();";
 
 const RESET_SESSION_SCRIPT = `
       _customerlyEndSession();
-      window.ReactNativeWebView && window.ReactNativeWebView.postMessage(JSON.stringify({type: "sessionReset"}));
+      _customerlyPost({type: "sessionReset"});
 `;
 
 type CreateHTMLOptions = {
+  /**
+   * Sent back with every bridge message. Frames embedded in messages and articles can reach the
+   * native bridge too, but they cannot read this value.
+   */
+  bridgeToken: string;
   /** Ends the stored messenger session before the messenger loads. */
   resetSession?: boolean;
 };
 
 export const createHTML = async (
   settings: InternalCustomerlySettings,
-  { resetSession = false }: CreateHTMLOptions = {},
+  { bridgeToken, resetSession = false }: CreateHTMLOptions,
 ) => {
   const os = Platform.OS;
   const app_name = DeviceInfo.getApplicationName();
@@ -96,118 +106,124 @@ export const createHTML = async (
     <style>html,body{margin:0;padding:0;height:100%;overflow:hidden;}</style>
   </head>
   <body>
-    <script>${SESSION_SCRIPT}${resetSession ? RESET_SESSION_SCRIPT : ""}
+    <script>
+      function _customerlyPost(message) {
+        if (window.ReactNativeWebView) {
+          window.ReactNativeWebView.postMessage(JSON.stringify(Object.assign({}, message, {token: ${embedJsonForScript(bridgeToken)}})));
+        }
+      }
+${SESSION_SCRIPT}${resetSession ? RESET_SESSION_SCRIPT : ""}
       !function(){var e=window,i=document,t="customerly",n="queue",o="load",r="settings",u=e[t]=e[t]||[];if(u.t){return void u.i("[customerly] SDK already initialized. Snippet included twice.")}u.t=!0;u.loaded=!1;u.o=["event","attribute","update","show","hide","open","close"];u[n]=[];u.i=function(t){e.console&&!u.debug&&console.error&&console.error(t)};u.u=function(e){return function(){var t=Array.prototype.slice.call(arguments);return t.unshift(e),u[n].push(t),u}};u[o]=function(t){u[r]=t||{};if(u.loaded){return void u.i("[customerly] SDK already loaded. Use \`customerly.update\` to change settings.")}u.loaded=!0;var e=i.createElement("script");e.type="text/javascript",e.async=!0,e.src="https://messenger.customerly.io/launcher.js",e.onerror=function(){u.onLauncherLoadFailed&&u.onLauncherLoadFailed()};var n=i.getElementsByTagName("script")[0];n.parentNode.insertBefore(e,n)};u.o.forEach(function(t){u[t]=u.u(t)})}();
 
       // Register callbacks
       customerly.onMessengerInitialized = function() {
-        window.ReactNativeWebView.postMessage(JSON.stringify({type: "onMessengerInitialized"}));
+        _customerlyPost({type: "onMessengerInitialized"});
       };
 
       customerly.onMessengerLoadFailed = function(failure) {
-        window.ReactNativeWebView.postMessage(JSON.stringify({
+        _customerlyPost({
           type: "onMessengerLoadFailed",
           data: {status: failure && failure.status, message: failure && failure.message}
-        }));
+        });
       };
 
       customerly.onLauncherLoadFailed = function() {
-        window.ReactNativeWebView.postMessage(JSON.stringify({type: "onLauncherLoadFailed"}));
+        _customerlyPost({type: "onLauncherLoadFailed"});
       };
 
       customerly.onChatClosed = function() {
-        window.ReactNativeWebView.postMessage(JSON.stringify({type: "onChatClosed"}));
+        _customerlyPost({type: "onChatClosed"});
       };
 
       customerly.onChatOpened = function() {
-        window.ReactNativeWebView.postMessage(JSON.stringify({type: "onChatOpened"}));
+        _customerlyPost({type: "onChatOpened"});
       };
 
       customerly.onHelpCenterArticleOpened = function(article) {
-        window.ReactNativeWebView.postMessage(JSON.stringify({
+        _customerlyPost({
           type: "onHelpCenterArticleOpened",
           data: article
-        }));
+        });
       };
 
       customerly.onLeadGenerated = function(email) {
-        window.ReactNativeWebView.postMessage(JSON.stringify({
+        _customerlyPost({
           type: "onLeadGenerated",
           data: {email}
-        }));
+        });
       };
 
       customerly.onMessageRead = function(conversationId, conversationMessageId) {
-        window.ReactNativeWebView.postMessage(JSON.stringify({
+        _customerlyPost({
           type: "onMessageRead",
           data: {conversationId, conversationMessageId}
-        }));
+        });
       };
 
       customerly.onNewConversation = function(message, attachments) {
-        window.ReactNativeWebView.postMessage(JSON.stringify({
+        _customerlyPost({
           type: "onNewConversation",
           data: {message, attachments}
-        }));
+        });
       };
 
       customerly.onNewMessageReceived = function(message) {
-        window.ReactNativeWebView.postMessage(JSON.stringify({
+        _customerlyPost({
           type: "onNewMessageReceived",
           data: message
-        }));
+        });
       };
 
       customerly.onNewConversationReceived = function(conversationId) {
-        window.ReactNativeWebView.postMessage(JSON.stringify({
+        _customerlyPost({
           type: "onNewConversationReceived",
           data: {conversationId}
-        }));
+        });
       };
 
       customerly.onProfilingQuestionAnswered = function(attribute, value) {
-        window.ReactNativeWebView.postMessage(JSON.stringify({
+        _customerlyPost({
           type: "onProfilingQuestionAnswered",
           data: {attribute, value}
-        }));
+        });
       };
 
       customerly.onProfilingQuestionAsked = function(attribute) {
-        window.ReactNativeWebView.postMessage(JSON.stringify({
+        _customerlyPost({
           type: "onProfilingQuestionAsked",
           data: {attribute}
-        }));
+        });
       };
 
       customerly.onRealtimeVideoAnswered = function(call) {
-        window.ReactNativeWebView.postMessage(JSON.stringify({
+        _customerlyPost({
           type: "onRealtimeVideoAnswered",
           data: call
-        }));
+        });
       };
 
       customerly.onRealtimeVideoCanceled = function() {
-        window.ReactNativeWebView.postMessage(JSON.stringify({type: "onRealtimeVideoCanceled"}));
+        _customerlyPost({type: "onRealtimeVideoCanceled"});
       };
 
       customerly.onRealtimeVideoReceived = function(call) {
-        window.ReactNativeWebView.postMessage(JSON.stringify({type: "onRealtimeVideoReceived", data: call}));
+        _customerlyPost({type: "onRealtimeVideoReceived", data: call});
       };
 
       customerly.onRealtimeVideoRejected = function() {
-        window.ReactNativeWebView.postMessage(JSON.stringify({type: "onRealtimeVideoRejected"}));
+        _customerlyPost({type: "onRealtimeVideoRejected"});
       };
 
       customerly.onSurveyAnswered = function() {
-        window.ReactNativeWebView.postMessage(JSON.stringify({type: "onSurveyAnswered"}));
+        _customerlyPost({type: "onSurveyAnswered"});
       };
 
       customerly.onSurveyPresented = function(survey) {
-        window.ReactNativeWebView.postMessage(JSON.stringify({type: "onSurveyPresented", data: survey}));
+        _customerlyPost({type: "onSurveyPresented", data: survey});
       };
 
       customerly.onSurveyRejected = function() {
-        window.ReactNativeWebView.postMessage(JSON.stringify({type: "onSurveyRejected"}));
+        _customerlyPost({type: "onSurveyRejected"});
       };
 
       // Load Customerly Messenger

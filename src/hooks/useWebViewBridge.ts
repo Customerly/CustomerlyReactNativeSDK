@@ -4,11 +4,12 @@ import { WebView } from "react-native-webview";
 import { InternalCustomerlySettings } from "../typings/customerly-settings";
 import { isSessionResetPending, requestSessionReset } from "../utils/session";
 import { generateRandomString } from "../utils/string";
-import { createHTML, END_SESSION_SCRIPT } from "../utils/webview";
+import { createHTML, END_SESSION_SCRIPT, onlyInMessengerPage } from "../utils/webview";
 
 const BACKGROUND_RELOAD_TIMEOUT = 4 * 60 * 1000; // 4 minutes in milliseconds
 const JS_INVOCATION_TIMEOUT = 10 * 1000; // 10 seconds
-const CRASH_RELOAD_INTERVAL = 30 * 1000; // 30 seconds
+const WEBVIEW_KEY_LENGTH = 32;
+const LOST_PAGE_RELOAD_INTERVAL = 30 * 1000; // 30 seconds
 const QUEUED_NAVIGATION_LIFETIME = 60 * 1000; // 1 minute
 // The messenger refuses longer bursts.
 const MAX_QUEUED_TRACKING_CALLS = 30;
@@ -62,7 +63,8 @@ export const useWebViewBridge = (settingsRef: RefObject<InternalCustomerlySettin
   const appStateRef = useRef(AppState.currentState);
   const backgroundTimestampRef = useRef<number | null>(null);
 
-  const [webViewKey, setWebViewKey] = useState(() => generateRandomString(10));
+  // Also the token that the page sends with every bridge message.
+  const [webViewKey, setWebViewKey] = useState(() => generateRandomString(WEBVIEW_KEY_LENGTH));
   const webViewKeyRef = useRef(webViewKey);
   const [html, setHtml] = useState<string>();
 
@@ -71,8 +73,8 @@ export const useWebViewBridge = (settingsRef: RefObject<InternalCustomerlySettin
   const pendingInvocationsRef = useRef<Record<string, PendingInvocation>>({});
 
   const isReloadNeededRef = useRef(false);
-  const lastCrashReloadRef = useRef(0);
-  const crashReloadTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const lastLostPageReloadRef = useRef(0);
+  const lostPageReloadTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   const rejectInvocations = useCallback((shouldReject: (invocation: PendingInvocation) => boolean) => {
     Object.entries(pendingInvocationsRef.current).forEach(([id, invocation]) => {
@@ -85,20 +87,23 @@ export const useWebViewBridge = (settingsRef: RefObject<InternalCustomerlySettin
   }, []);
 
   const reloadPage = useCallback(() => {
-    clearTimeout(crashReloadTimerRef.current);
+    clearTimeout(lostPageReloadTimerRef.current);
     isPageReadyRef.current = false;
     isReloadNeededRef.current = false;
     rejectInvocations(({ isSent }) => isSent);
     // The old document holds the old settings, so it must not be the one the new WebView loads.
     setHtml(undefined);
-    webViewKeyRef.current = generateRandomString(10);
+    webViewKeyRef.current = generateRandomString(WEBVIEW_KEY_LENGTH);
     setWebViewKey(webViewKeyRef.current);
   }, [rejectInvocations]);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const generatedHtml = await createHTML(settingsRef.current, { resetSession: isSessionResetPending() });
+      const generatedHtml = await createHTML(settingsRef.current, {
+        bridgeToken: webViewKey,
+        resetSession: isSessionResetPending(),
+      });
       // The key can already be a newer one that React has not rendered yet.
       if (!cancelled && webViewKeyRef.current === webViewKey) {
         setHtml(generatedHtml);
@@ -111,7 +116,7 @@ export const useWebViewBridge = (settingsRef: RefObject<InternalCustomerlySettin
 
   useEffect(
     () => () => {
-      clearTimeout(crashReloadTimerRef.current);
+      clearTimeout(lostPageReloadTimerRef.current);
       rejectInvocations(() => true);
     },
     [rejectInvocations],
@@ -131,7 +136,7 @@ export const useWebViewBridge = (settingsRef: RefObject<InternalCustomerlySettin
       invocation.isSent = true;
     }
 
-    webViewRef.current.injectJavaScript(call.script);
+    webViewRef.current.injectJavaScript(onlyInMessengerPage(call.script));
   }, []);
 
   const evaluateJavaScript = useCallback(
@@ -155,20 +160,19 @@ export const useWebViewBridge = (settingsRef: RefObject<InternalCustomerlySettin
           (async () => {
             try {
               const result = await (${script});
-              window.ReactNativeWebView.postMessage(JSON.stringify({
+              _customerlyPost({
                 type: 'jsInvocationResult',
                 id: '${invocationId}',
                 result
-              }));
+              });
             } catch (error) {
-              window.ReactNativeWebView.postMessage(JSON.stringify({
+              _customerlyPost({
                 type: 'jsInvocationResult',
                 id: '${invocationId}',
                 error: error.message
-              }));
+              });
             }
           })();
-          true;
         `;
 
         run({ script: wrappedScript, kind: "state", queuedAt: Date.now(), invocationId });
@@ -218,8 +222,9 @@ export const useWebViewBridge = (settingsRef: RefObject<InternalCustomerlySettin
 
   const isCurrentPage = useCallback(() => webViewKeyRef.current === webViewKey, [webViewKey]);
 
-  const handleContentProcessGone = useCallback(() => {
-    // A WebView that is being replaced can still report events.
+  /** The web content process died, or another page took over the WebView. */
+  const handlePageLost = useCallback(() => {
+    // A WebView that is being replaced can still report events, and one takeover reports several.
     if (!isCurrentPage()) {
       return;
     }
@@ -229,18 +234,18 @@ export const useWebViewBridge = (settingsRef: RefObject<InternalCustomerlySettin
     // In the background, or if the timer ends there, the next foreground reloads.
     const reload = () => {
       if (isReloadNeededRef.current && appStateRef.current === "active") {
-        lastCrashReloadRef.current = Date.now();
+        lastLostPageReloadRef.current = Date.now();
         reloadPage();
       }
     };
 
-    const timeSinceLastReload = Date.now() - lastCrashReloadRef.current;
-    clearTimeout(crashReloadTimerRef.current);
+    const timeSinceLastReload = Date.now() - lastLostPageReloadRef.current;
+    clearTimeout(lostPageReloadTimerRef.current);
 
-    if (timeSinceLastReload >= CRASH_RELOAD_INTERVAL) {
+    if (timeSinceLastReload >= LOST_PAGE_RELOAD_INTERVAL) {
       reload();
     } else {
-      crashReloadTimerRef.current = setTimeout(reload, CRASH_RELOAD_INTERVAL - timeSinceLastReload);
+      lostPageReloadTimerRef.current = setTimeout(reload, LOST_PAGE_RELOAD_INTERVAL - timeSinceLastReload);
     }
   }, [isCurrentPage, reloadPage, requireReload]);
 
@@ -273,7 +278,7 @@ export const useWebViewBridge = (settingsRef: RefObject<InternalCustomerlySettin
   const restartSession = useCallback(() => {
     requestSessionReset();
     // Also from the current page: the provider may be unmounted before the next one loads.
-    webViewRef.current?.injectJavaScript(END_SESSION_SCRIPT);
+    webViewRef.current?.injectJavaScript(onlyInMessengerPage(END_SESSION_SCRIPT));
     queueRef.current = [];
     rejectInvocations(() => true);
     reloadPage();
@@ -297,7 +302,7 @@ export const useWebViewBridge = (settingsRef: RefObject<InternalCustomerlySettin
       restartSession,
       handlePageReady,
       handleInvocationResult,
-      handleContentProcessGone,
+      handlePageLost,
     }),
     [
       webViewKey,
@@ -313,7 +318,7 @@ export const useWebViewBridge = (settingsRef: RefObject<InternalCustomerlySettin
       restartSession,
       handlePageReady,
       handleInvocationResult,
-      handleContentProcessGone,
+      handlePageLost,
     ],
   );
 };
