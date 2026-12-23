@@ -74,11 +74,14 @@ describe("abstractify", () => {
   });
 
   describe("long and malformed input", () => {
-    it.each(["<", "&lt;", "&", "</a", "<br "])("handles a very long run of %p quickly", (chunk) => {
-      const startedAt = Date.now();
-      abstractify(chunk.repeat(100_000));
-      expect(Date.now() - startedAt).toBeLessThan(500);
-    });
+    it.each(["<", "&lt;", "&", "</a", "<br ", "<a'", '<a"', "<a ''", '<"<" '])(
+      "handles a very long run of %p quickly",
+      (chunk) => {
+        const startedAt = Date.now();
+        abstractify(chunk.repeat(100_000));
+        expect(Date.now() - startedAt).toBeLessThan(500);
+      },
+    );
 
     it("still finds the text after a long opening tag", () => {
       expect(abstractify(`<p style="${"a".repeat(2000)}">Hello</p>`)).toBe("Hello");
@@ -88,6 +91,21 @@ describe("abstractify", () => {
       const image = `<img src="data:image/png;base64,${"a".repeat(10_000)}">`;
       expect(abstractify(image)).toBe("🖼 Image");
       expect(abstractify(`<p>Look</p>${image}`)).toBe("Look");
+    });
+
+    it("keeps a long text that contains a bare <", () => {
+      expect(abstractify(`a < b ${"word ".repeat(1200)}`)).toMatch(/^a < b word word/);
+    });
+
+    it.each(['<a title="1<2">link</a>', '<a title="1&lt;2">link</a>', "<a title='1>2'>link</a>"])(
+      "removes the whole tag of %p",
+      (html) => {
+        expect(abstractify(html)).toBe("link");
+      },
+    );
+
+    it("does not show markup when the cut falls inside a quoted attribute that contains <", () => {
+      expect(abstractify(`<p>Look</p><a title="1 < 2 ${"a".repeat(6000)}">link</a>`)).toBe("Look");
     });
 
     it("decodes an entity that follows a bare ampersand", () => {
