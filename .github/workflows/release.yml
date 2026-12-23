@@ -13,15 +13,25 @@ on:
         default: patch
         required: true
 
+permissions:
+  contents: read
+
+concurrency: release
+
 jobs:
-  release:
+  # Runs the dependencies' code, so it gets no publish token and no write access.
+  prepare:
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
         with:
-          # Full history + tags so release-it can compute the version and push the tag.
+          # Full history + tags so release-it can compute the version and the changelog.
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Node
         uses: actions/setup-node@v4
@@ -40,18 +50,72 @@ jobs:
       - name: Install dependencies
         run: yarn install --immutable
 
-      - name: Initialise the NPM config
-        run: npm config set //registry.npmjs.org/:_authToken $NPM_TOKEN
-        env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-
       - name: Initialize Git user
         run: |
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Action"
 
-      - name: Run release
-        run: yarn release ${{ inputs.increment }} --ci
+      - name: Bump, build, commit and tag locally
+        run: yarn release "$INCREMENT" --ci --no-git.push --no-npm.publish --no-github.release
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          INCREMENT: ${{ inputs.increment }}
+
+      - name: Pack the release
+        id: release
+        run: |
+          mkdir release
+          tag="v$(node -p "require('./package.json').version")"
+          previous_tag="$(git describe --tags --abbrev=0 "$tag^")"
+          git log --pretty=format:"* %s (%h)" "$previous_tag..$tag^" > release/notes.md
+          npm pack --pack-destination release
+          git bundle create release/release.bundle "refs/tags/$tag" "^$GITHUB_SHA"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the release
+        uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: release/
+          if-no-files-found: error
+
+  # Installs nothing: it only pushes and publishes what `prepare` built.
+  publish:
+    needs: prepare
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: ".nvmrc"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Download the release
+        uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: ${{ runner.temp }}/release
+
+      - name: Push the release commit and tag
+        run: |
+          git fetch "$RUNNER_TEMP/release/release.bundle" "refs/tags/$TAG:refs/tags/$TAG"
+          git push --atomic origin "$TAG^{commit}:refs/heads/master" "refs/tags/$TAG"
+
+      - name: Publish to npm
+        run: npm publish "$RUNNER_TEMP"/release/*.tgz --ignore-scripts
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+      - name: Create the GitHub release
+        run: gh release create "$TAG" --verify-tag --title "Release ${TAG#v}" --notes-file "$RUNNER_TEMP/release/notes.md"
+        env:
+          GH_TOKEN: ${{ github.token }}

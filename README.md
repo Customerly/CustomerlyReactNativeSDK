@@ -498,8 +498,8 @@ The sample app provides a complete reference implementation of all SDK features 
 
 To release a new version of the SDK, you need to:
 
-1. Go to GitHub Actions and run the `Release` workflow
-2. The workflow will build the SDK and release it to npm
+1. Go to GitHub Actions and run the `Release` workflow on `master`
+2. The workflow builds the SDK, then publishes it to npm once the `release` environment is approved
 
 ## License
 
