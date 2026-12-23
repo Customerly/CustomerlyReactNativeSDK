@@ -228,6 +228,10 @@ const myNotifications: NotificationsModule = {
 
 The numeric values mirror the notifee enums the contract was modelled on: `authorizationStatus: 1` means authorized, and event `type: 1` (press) or `2` (action press) is what routes a tap back into the messenger. The `data` you attach in `displayNotification` must be handed back unchanged on tap — that is how the SDK knows which conversation to open.
 
+## Links
+
+Links in messages, articles and buttons open outside your app when they use `http`, `https`, `mailto`, `tel` or `sms`. Links with any other scheme, such as a deep link `myapp://…`, are ignored: use a universal link / app link (`https`) instead.
+
 ## Migrating from v1.x
 
 v2 removes the hard dependency on `@notifee/react-native`. If you were using notifications, there are two changes to make:

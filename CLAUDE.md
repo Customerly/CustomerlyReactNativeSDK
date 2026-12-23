@@ -55,7 +55,7 @@ The web messenger deliberately splits naming: **user identity** is snake_case (`
 - The WebView is remounted (new `webViewKey`) if the app was backgrounded for more than `BACKGROUND_RELOAD_TIMEOUT` (4 min), forcing a fresh messenger session.
 - Show/hide is a slide `Animated` transform, not conditional mounting — the WebView stays alive when hidden (`pointerEvents: none`, `opacity: 0`).
 - Hardware back (Android) is intercepted while visible and mapped to `back()`.
-- `onShouldStartLoadWithRequest` keeps navigations to the messenger document (`https://customerly.io/`) and `about:blank` in the WebView and opens all other URLs in the system browser via `Linking`.
+- Navigations follow `getNavigationAction` (`src/utils/links.ts`), through both `onShouldStartLoadWithRequest` and `onOpenWindow` (links that open a new window, which is every link of the messenger): the messenger document (`https://customerly.io/`) and `about:blank` load in the WebView, `http(s)`, `mailto`, `tel` and `sms` open through `Linking`, every other scheme is blocked. On iOS a load inside an embedded frame never reaches `Linking`: `https` loads in the frame, the rest is blocked. The library reports the frame neither on Android nor for new windows, so there only the scheme is checked.
 
 ## Conventions
 

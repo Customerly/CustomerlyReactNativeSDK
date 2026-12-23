@@ -5,7 +5,6 @@ import {
   AppStateStatus,
   BackHandler,
   Easing,
-  Linking,
   StyleSheet,
   useColorScheme,
   useWindowDimensions,
@@ -21,6 +20,7 @@ import { NotificationsModule } from "./typings/notifications";
 import { SdkMethods } from "./typings/sdk-methods";
 import { clearIdentity, isDifferentUser, isIdentified, mergeSettings } from "./utils/identity";
 import { buildJsCall } from "./utils/js";
+import { handleNavigationRequest, handleOpenWindow } from "./utils/links";
 import { safelyParseNumber } from "./utils/number";
 import { getInternalSettings } from "./utils/settings";
 import { generateRandomString } from "./utils/string";
@@ -705,19 +705,6 @@ const Messenger = forwardRef<SdkMethods, MessengerProps>(
       [handlePageLost],
     );
 
-    const handleShouldStartLoadWithRequest = useCallback((event: WebViewNavigation) => {
-      if (isMessengerUrl(event.url)) {
-        return true;
-      }
-
-      Linking.openURL(event.url).catch((error) => {
-        if (__DEV__) {
-          console.warn(`[Customerly] Could not open "${event.url}".`, error);
-        }
-      });
-      return false;
-    }, []);
-
     return (
       <Animated.View
         style={[
@@ -748,7 +735,9 @@ const Messenger = forwardRef<SdkMethods, MessengerProps>(
                 originWhitelist={["*"]}
                 onMessage={handleMessage}
                 onNavigationStateChange={handleNavigationStateChange}
-                onShouldStartLoadWithRequest={handleShouldStartLoadWithRequest}
+                // Without it, Android hands links that open a new window to the OS, whatever their scheme.
+                onOpenWindow={handleOpenWindow}
+                onShouldStartLoadWithRequest={handleNavigationRequest}
                 ref={webViewRef}
                 // The document is pinned in `createHTML`, so the outer scroll view has nothing to
                 // scroll and only adds ways to displace the page. Content scrolls web-side.
