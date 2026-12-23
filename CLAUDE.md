@@ -55,7 +55,7 @@ The web messenger deliberately splits naming: **user identity** is snake_case (`
 - The WebView is remounted (new `webViewKey`) if the app was backgrounded for more than `BACKGROUND_RELOAD_TIMEOUT` (4 min), forcing a fresh messenger session.
 - Show/hide is a slide `Animated` transform, not conditional mounting — the WebView stays alive when hidden (`pointerEvents: none`, `opacity: 0`).
 - Hardware back (Android) is intercepted while visible and mapped to `back()`, which closes the chat when the page is not ready to handle it.
-- `onShouldStartLoadWithRequest` keeps navigations to the messenger document (`MESSENGER_URL` in `src/utils/url.ts`) and `about:blank` in the WebView and opens all other URLs in the system browser via `Linking`. On Android the library lets a navigation through when the JS thread does not answer within 250 ms: the link then opens in both places and the messenger is rebuilt.
+- Navigations follow `getNavigationAction` (`src/utils/links.ts`), through both `onShouldStartLoadWithRequest` and `onOpenWindow` (links that open a new window, which is every link of the messenger): the messenger document (`MESSENGER_URL` in `src/utils/url.ts`) and `about:blank` load in the WebView, `http(s)`, `mailto`, `tel` and `sms` go to the host app's `onLinkPress` and then to `Linking`, every other scheme is blocked. On iOS a load inside an embedded frame never reaches `Linking`: `https` loads in the frame, the rest is blocked. The library reports the frame neither on Android nor for new windows, so there only the scheme is checked. On Android it also lets a navigation through when the JS thread does not answer within 250 ms: the link then opens in both places and the messenger is rebuilt.
 
 ## Conventions
 

@@ -50,6 +50,7 @@ jest.mock("react-native-webview", () => {
 });
 
 import { createElement, createRef } from "react";
+import { Linking } from "react-native";
 import { act, create, ReactTestRenderer, TestRendererOptions } from "react-test-renderer";
 import { Customerly } from "../Customerly";
 import Messenger, { MessengerProps } from "../Messenger";
@@ -684,5 +685,52 @@ describe("Messenger session", () => {
     });
 
     await expect(ref.current!.getUnreadMessagesCount()).resolves.toBe(3);
+  });
+
+  it.each([
+    ["https://example.com/", true, 1],
+    ["myapp://home", true, 0],
+    ["tel:+391234", false, 0],
+  ])("on a navigation to %s (top frame: %p) calls the OS %d times", async (url, isTopFrame, times) => {
+    const openURL = jest.mocked(Linking.openURL).mockClear().mockResolvedValue(true);
+    await render(userA);
+
+    expect(webView().props.onShouldStartLoadWithRequest({ url, isTopFrame })).toBe(false);
+    expect(openURL).toHaveBeenCalledTimes(times);
+  });
+
+  it.each([
+    ["https://example.com/", 1],
+    ["https://customerly.io/", 1],
+    ["https://customerly.io/#section", 0],
+    ["about:blank", 0],
+    ["myapp://home", 0],
+  ])("on a link to %s that opens a new window calls the OS %d times", async (targetUrl, times) => {
+    const openURL = jest.mocked(Linking.openURL).mockClear().mockResolvedValue(true);
+    await render(userA);
+    webView().props.onOpenWindow({ nativeEvent: { targetUrl } });
+
+    expect(openURL).toHaveBeenCalledTimes(times);
+  });
+
+  it.each<[string, () => boolean | void, number]>([
+    ["is not opened when the host app handles it", () => true, 0],
+    ["is opened when the host app does not handle it", () => undefined, 1],
+    [
+      "is opened when the handler throws",
+      () => {
+        throw new Error("host app error");
+      },
+      1,
+    ],
+  ])("a link %s", async (_, handler, times) => {
+    const openURL = jest.mocked(Linking.openURL).mockClear().mockResolvedValue(true);
+    const onLinkPress = jest.fn(handler);
+    await render({ ...userA, onLinkPress });
+    webView().props.onOpenWindow({ nativeEvent: { targetUrl: "https://example.com/" } });
+    webView().props.onOpenWindow({ nativeEvent: { targetUrl: "myapp://home" } });
+
+    expect(onLinkPress.mock.calls).toEqual([["https://example.com/"]]);
+    expect(openURL).toHaveBeenCalledTimes(times);
   });
 });

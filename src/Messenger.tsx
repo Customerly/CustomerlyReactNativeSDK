@@ -1,5 +1,5 @@
 import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
-import { Animated, BackHandler, Easing, Linking, StyleSheet, useColorScheme, useWindowDimensions } from "react-native";
+import { Animated, BackHandler, Easing, StyleSheet, useColorScheme, useWindowDimensions } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { WebView, WebViewMessageEvent, WebViewNavigation } from "react-native-webview";
 import KeyboardAvoidingView from "./components/KeyboardAvoidingView";
@@ -12,6 +12,7 @@ import { Message } from "./typings/message";
 import { NotificationsModule } from "./typings/notifications";
 import { SdkMethods } from "./typings/sdk-methods";
 import { buildJsCall } from "./utils/js";
+import { handleNavigationRequest, handleNewWindow, LinkPressHandler, NavigationRequest } from "./utils/links";
 import { dispatchBridgeMessage, parseBridgeMessage } from "./utils/messages";
 import { safelyParseNumber } from "./utils/number";
 import { claimSession, confirmSessionReset } from "./utils/session";
@@ -47,6 +48,13 @@ export type MessengerProps = CustomerlySettings & {
    * @default "Customerly Notification Channel"
    */
   notificationChannelName?: string;
+  /**
+   * Called with a link of the messenger before it opens outside your app. Return `true` if your app
+   * handled it: use it for links into your own app, which iOS would open in the browser.
+   *
+   * On Android it can also be called for a link that an embedded page opens on its own.
+   */
+  onLinkPress?: LinkPressHandler;
 };
 
 const ANIMATION_DURATION = 350;
@@ -58,6 +66,7 @@ const Messenger = forwardRef<SdkMethods, MessengerProps>(
       notificationsModule,
       notificationChannelId,
       notificationChannelName,
+      onLinkPress,
       ...settingsProps
     },
     ref,
@@ -392,18 +401,15 @@ const Messenger = forwardRef<SdkMethods, MessengerProps>(
       [handlePageLost],
     );
 
-    const handleShouldStartLoadWithRequest = useCallback((event: WebViewNavigation) => {
-      if (isMessengerUrl(event.url)) {
-        return true;
-      }
+    const handleShouldStartLoadWithRequest = useCallback(
+      (request: NavigationRequest) => handleNavigationRequest(request, onLinkPress),
+      [onLinkPress],
+    );
 
-      Linking.openURL(event.url).catch((error) => {
-        if (__DEV__) {
-          console.warn(`[Customerly] Could not open "${event.url}".`, error);
-        }
-      });
-      return false;
-    }, []);
+    const handleOpenWindow = useCallback(
+      ({ nativeEvent }: { nativeEvent: { targetUrl: string } }) => handleNewWindow(nativeEvent.targetUrl, onLinkPress),
+      [onLinkPress],
+    );
 
     return (
       <Animated.View
@@ -437,6 +443,8 @@ const Messenger = forwardRef<SdkMethods, MessengerProps>(
                 originWhitelist={["*"]}
                 onMessage={handleMessage}
                 onNavigationStateChange={handleNavigationStateChange}
+                // Without it, Android hands links that open a new window to the OS, whatever their scheme.
+                onOpenWindow={handleOpenWindow}
                 onShouldStartLoadWithRequest={handleShouldStartLoadWithRequest}
                 ref={webViewRef}
                 // The document is pinned in `createHTML`, so the outer scroll view has nothing to

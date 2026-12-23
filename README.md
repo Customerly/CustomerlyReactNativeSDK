@@ -238,6 +238,47 @@ v3 ends the session of a user as soon as they log out or another user takes over
 - **Calls made before the messenger is ready wait for it** instead of being dropped. Calls that open something are dropped if the chat is hidden meanwhile or after a minute, and only the last 30 events and attributes are kept. `getUnreadMessagesCount` and `getUnreadConversationsCount` wait up to 10 seconds, then reject.
 - **`back()` closes the chat** when the messenger is not ready.
 - **Links to other pages of `https://customerly.io`** open in the browser instead of replacing the messenger.
+- **Only `http`, `https`, `mailto`, `tel` and `sms` links open outside the app.** See [Links](#links).
+- **On iOS, `https` pages embedded in messages and articles load in place**, as on Android, instead of opening in Safari.
+
+## Links
+
+Links in messages, articles and buttons open outside your app when they use `http`, `https`, `mailto`, `tel` or `sms`. Links with any other scheme are ignored. The messenger already removes most custom schemes, such as `myapp://…`, from messages and articles, so use `https` links there.
+
+To open a screen of **your own app** from a link, handle it in `onLinkPress`. A universal link is not enough: iOS does not open an app from a universal link that the app itself opens.
+
+```tsx
+// Outside the component, or in a `useCallback`.
+const handleLinkPress = (url: string) => {
+  if (!url.startsWith("https://myapp.com/orders/")) {
+    return false; // the SDK opens it outside the app
+  }
+  Customerly.hide();
+  router.push(url.replace("https://myapp.com", ""));
+  return true;
+};
+
+<CustomerlyProvider appId="YOUR_APP_ID" onLinkPress={handleLinkPress}>
+```
+
+Check the URL before you act on it: on Android the SDK cannot tell a link the user tapped from one that an embedded page opens on its own.
+
+## Migrating from v2.x
+
+v3 ends the session of a user as soon as they log out or another user takes over. The API is the same, but the behavior changes:
+
+- **`logout()` closes the chat and reloads the messenger.** `onChatClosed` fires only if the chat was open.
+- **The identity props are followed after mount.** If `userId` and `email` become `undefined` for a moment, for example while your user loads, the user is logged out of the messenger until they are back. Keep the previous values, or mount the provider once the user is known.
+- **`update({ email })` with another email and no `userId` is another user.** If your users can change their email, always pass `userId` too.
+- **Calls made before the messenger is ready wait for it** instead of being dropped. Calls that open something are dropped if the chat is hidden meanwhile or after a minute, and only the last 30 events and attributes are kept. `getUnreadMessagesCount` and `getUnreadConversationsCount` wait up to 10 seconds, then reject.
+- **`back()` closes the chat** when the messenger is not ready.
+- **Links to other pages of `https://customerly.io`** open in the browser instead of replacing the messenger.
+- **Only `http`, `https`, `mailto`, `tel` and `sms` links open outside the app.** See [Links](#links).
+- **On iOS, `https` pages embedded in messages and articles load in place**, as on Android, instead of opening in Safari.
+
+## Links
+
+Links in messages, articles and buttons open outside your app when they use `http`, `https`, `mailto`, `tel` or `sms`. Links with any other scheme, such as a deep link `myapp://…`, are ignored: use a universal link / app link (`https`) instead.
 
 ## Migrating from v1.x
 
@@ -266,22 +307,23 @@ You can also now drop `@notifee/react-native` entirely if your app handles push 
 
 ### Props
 
-| Prop                      | Type                  | Required | Description                                                                                                                                         | Default                                                          |
-| ------------------------- | --------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| `appId`                   | `string`              | Yes      | The Customerly app ID                                                                                                                               |                                                                  |
-| `colorScheme`             | `"light" \| "dark"`   | No       | Your app's current color scheme                                                                                                                     | System color scheme                                              |
-| `notificationsModule`     | `NotificationsModule` | No       | Default export of `react-native-notify-kit` or `@notifee/react-native`. Omit to disable notifications entirely. See [Notifications](#notifications) | -                                                                |
-| `notificationChannelId`   | `string`              | No       | The ID of the notification channel to use for notifications (Android only, requires `notificationsModule`)                                          | customerly-notification-channel                                  |
-| `notificationChannelName` | `string`              | No       | The name of the notification channel to use for notifications (Android only, requires `notificationsModule`)                                        | Customerly Notification Channel                                  |
-| `userId`                  | `string`              | No       | The user ID                                                                                                                                         | -                                                                |
-| `name`                    | `string`              | No       | The user name                                                                                                                                       | -                                                                |
-| `email`                   | `string`              | No       | The user email                                                                                                                                      | -                                                                |
-| `emailHash`               | `string`              | No       | The hash that proves the user's identity, computed by your server. Required when identity verification is enabled                                   | -                                                                |
-| `accentColor`             | `string`              | No       | The accent color                                                                                                                                    | The messenger accent color configured in your project settings   |
-| `contrastColor`           | `string`              | No       | The contrast color                                                                                                                                  | The messenger contrast color configured in your project settings |
-| `attachmentsAvailable`    | `boolean`             | No       | Whether attachments are available                                                                                                                   | `true`                                                           |
+| Prop                      | Type                               | Required | Description                                                                                                                                         | Default                                                          |
+| ------------------------- | ---------------------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `appId`                   | `string`                           | Yes      | The Customerly app ID                                                                                                                               |                                                                  |
+| `colorScheme`             | `"light" \| "dark"`                | No       | Your app's current color scheme                                                                                                                     | System color scheme                                              |
+| `notificationsModule`     | `NotificationsModule`              | No       | Default export of `react-native-notify-kit` or `@notifee/react-native`. Omit to disable notifications entirely. See [Notifications](#notifications) | -                                                                |
+| `notificationChannelId`   | `string`                           | No       | The ID of the notification channel to use for notifications (Android only, requires `notificationsModule`)                                          | customerly-notification-channel                                  |
+| `notificationChannelName` | `string`                           | No       | The name of the notification channel to use for notifications (Android only, requires `notificationsModule`)                                        | Customerly Notification Channel                                  |
+| `onLinkPress`             | `(url: string) => boolean \| void` | No       | Called before a link opens outside your app. Return `true` if you handled it. See [Links](#links)                                                   | -                                                                |
+| `userId`                  | `string`                           | No       | The user ID                                                                                                                                         | -                                                                |
+| `name`                    | `string`                           | No       | The user name                                                                                                                                       | -                                                                |
+| `email`                   | `string`                           | No       | The user email                                                                                                                                      | -                                                                |
+| `emailHash`               | `string`                           | No       | The hash that proves the user's identity, computed by your server. Required when identity verification is enabled                                   | -                                                                |
+| `accentColor`             | `string`                           | No       | The accent color                                                                                                                                    | The messenger accent color configured in your project settings   |
+| `contrastColor`           | `string`                           | No       | The contrast color                                                                                                                                  | The messenger contrast color configured in your project settings |
+| `attachmentsAvailable`    | `boolean`                          | No       | Whether attachments are available                                                                                                                   | `true`                                                           |
 
-`userId`, `email` and `emailHash` are followed after mount: when they change to another user the messenger starts a new session for that user, and when they are all removed it logs out. `name`, `attributes` and `company` are applied together with them, so change them in the same render. The identity props are read as the whole identity: going from only an `email` to only a `userId` is a switch to another user. `colorScheme` and the notification props are always followed, and another `appId` mounts a new messenger. Every other setting is read once; use [`update`](#update) to change it later.
+`userId`, `email` and `emailHash` are followed after mount: when they change to another user the messenger starts a new session for that user, and when they are all removed it logs out. `name`, `attributes` and `company` are applied together with them, so change them in the same render. The identity props are read as the whole identity: going from only an `email` to only a `userId` is a switch to another user. `colorScheme`, `onLinkPress` and the notification props are always followed, and another `appId` mounts a new messenger. Every other setting is read once; use [`update`](#update) to change it later.
 
 ### Initialization and Configuration
 
