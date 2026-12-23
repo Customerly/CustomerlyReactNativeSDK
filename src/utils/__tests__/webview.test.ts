@@ -68,6 +68,32 @@ describe("createHTML", () => {
     expect(html).toContain("data: {status: failure && failure.status, message: failure && failure.message}");
   });
 
+  describe("session reset", () => {
+    it("is left out by default", async () => {
+      expect(await createHTML({ app_id: "APP" })).not.toContain("customerly_jwt");
+    });
+
+    it("empties every session cookie and confirms, before the messenger loads", async () => {
+      const html = await createHTML({ app_id: "APP" }, { resetSession: true });
+      const script = html.slice(html.indexOf("<script>") + 8, html.indexOf("!function"));
+      const cookies: string[] = [];
+      const postMessage = jest.fn();
+      const document = {
+        set cookie(value: string) {
+          cookies.push(value);
+        },
+      };
+      new Function("document", "window", script)(document, { ReactNativeWebView: { postMessage } });
+
+      expect(cookies.map((cookie) => cookie.split(";")[0])).toEqual([
+        "customerly_jwt=",
+        "customerly_lead_hash=",
+        "customerly_identity=",
+      ]);
+      expect(postMessage).toHaveBeenCalledWith('{"type":"sessionReset"}');
+    });
+  });
+
   describe("script-tag safety (XSS)", () => {
     it("escapes </script> in a host-supplied value so it cannot break out of the tag", async () => {
       const settings: InternalCustomerlySettings = { app_id: "APP", name: "</script><script>alert(1)</script>" };

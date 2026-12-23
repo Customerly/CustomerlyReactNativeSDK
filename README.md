@@ -208,7 +208,7 @@ When `title` is omitted the SDK uses the message text with its HTML stripped. Th
 
 ### Using a different notification library
 
-`notificationsModule` is typed as `NotificationsModule`, a five-method structural contract rather than a reference to any specific package. Anything matching it works, so you can adapt whatever your app already uses:
+`notificationsModule` is typed as `NotificationsModule`, a structural contract of five methods, plus two optional ones (`getDisplayedNotifications` and `cancelDisplayedNotification`) that let `logout` remove the user's notifications, rather than a reference to any specific package. Anything matching it works, so you can adapt whatever your app already uses:
 
 ```tsx
 import type { NotificationsModule } from "react-native-customerly-sdk";
@@ -265,9 +265,12 @@ You can also now drop `@notifee/react-native` entirely if your app handles push 
 | `userId`                  | `string`              | No       | The user ID                                                                                                                                         | -                                                                |
 | `name`                    | `string`              | No       | The user name                                                                                                                                       | -                                                                |
 | `email`                   | `string`              | No       | The user email                                                                                                                                      | -                                                                |
+| `emailHash`               | `string`              | No       | The hash that proves the user's identity, computed by your server. Required when identity verification is enabled                                   | -                                                                |
 | `accentColor`             | `string`              | No       | The accent color                                                                                                                                    | The messenger accent color configured in your project settings   |
 | `contrastColor`           | `string`              | No       | The contrast color                                                                                                                                  | The messenger contrast color configured in your project settings |
 | `attachmentsAvailable`    | `boolean`             | No       | Whether attachments are available                                                                                                                   | `true`                                                           |
+
+`userId`, `email` and `emailHash` are followed after mount: when they change to another user the messenger starts a new session for that user, and when they are all removed it logs out. `name` is applied together with them, so change them in the same render. Every other prop is read once; use [`update`](#update) to change it later.
 
 ### Initialization and Configuration
 
@@ -280,6 +283,8 @@ Customerly.update({ appId: "YOUR_APP_ID" });
 ```
 
 > **Note:** `update` no longer reloads the messenger. If you need a fresh session (the previous behavior), call [`reset`](#reset) — on its own, or after `update` to apply new settings and then restart.
+
+When `userId` (or `email`, if either side has no `userId`) belongs to **another user**, `update` ends the session of the previous user and reloads the messenger with the new settings only. Fields you omit are otherwise left unchanged, so pass `userId` when a user changes their email, or the new email reads as another user. Omitting the identity does **not** log the user out: call [`logout`](#logout) for that.
 
 #### reset
 
@@ -331,7 +336,7 @@ Customerly.back();
 
 #### logout
 
-Logs out the current user.
+Logs out the current user: closes the messenger, forgets the user's data, ends the stored session and removes the notifications the SDK posted. Call it whenever your user signs out, so the next person who uses the device cannot see their conversations. It is safe to call at any time, even offline or while the messenger is loading.
 
 ```tsx
 Customerly.logout();
