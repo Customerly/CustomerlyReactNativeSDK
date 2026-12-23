@@ -2,11 +2,20 @@ import { CustomerlyCallbacks } from "./callbacks";
 import { CustomerlySettings } from "./customerly-settings";
 
 export type SdkMethods = {
+  /**
+   * Changes the settings in place. Omitted fields stay unchanged. Another `userId`, or another
+   * `email` when either side has no `userId`, starts a new session for that user. A user with no
+   * identifier in common with the current one is not recognized as another: call `logout` first.
+   */
   update: (settings: CustomerlySettings) => void;
   reset: () => void;
   show: (withoutNavigation?: boolean) => void;
   hide: () => void;
   back: () => void;
+  /**
+   * Ends the session of the user: closes the chat (`onChatClosed` fires if it was open), forgets
+   * their data and reloads the messenger as anonymous. Safe to call at any time.
+   */
   logout: () => void;
   registerLead: (email: string, attributes?: Record<string, unknown>) => void;
   showNewMessage: (message: string) => void;

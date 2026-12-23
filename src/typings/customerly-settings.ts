@@ -27,9 +27,15 @@ export type CustomerlyEvent = {
 
 export type CustomerlySettings = {
   appId: string;
+  /**
+   * The ID of the user in your system. Switching to another user starts a new messenger session.
+   * Pass it whenever users can change their email: without it, another email is another user.
+   */
   userId?: string;
   name?: string;
+  /** The email of the user. Identifies the user when there is no `userId`. */
   email?: string;
+  /** The hash that proves the user's identity, computed by your server from `email`. */
   emailHash?: string;
   accentColor?: string;
   contrastColor?: string;

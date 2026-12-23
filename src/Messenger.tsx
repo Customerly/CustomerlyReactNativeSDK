@@ -1,30 +1,22 @@
 import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
-import {
-  Animated,
-  AppState,
-  AppStateStatus,
-  BackHandler,
-  Easing,
-  Linking,
-  StyleSheet,
-  useColorScheme,
-  useWindowDimensions,
-} from "react-native";
+import { Animated, BackHandler, Easing, Linking, StyleSheet, useColorScheme, useWindowDimensions } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { WebView, WebViewMessageEvent, WebViewNavigation } from "react-native-webview";
 import KeyboardAvoidingView from "./components/KeyboardAvoidingView";
+import { useMessengerSession } from "./hooks/useMessengerSession";
 import { useNotifications } from "./hooks/useNotifications";
+import { useWebViewBridge } from "./hooks/useWebViewBridge";
 import { CustomerlyCallbacks } from "./typings/callbacks";
 import { CustomerlySettings, InternalCustomerlySettings } from "./typings/customerly-settings";
 import { Message } from "./typings/message";
 import { NotificationsModule } from "./typings/notifications";
 import { SdkMethods } from "./typings/sdk-methods";
-import { clearIdentity, isDifferentUser, isIdentified, mergeSettings } from "./utils/identity";
 import { buildJsCall } from "./utils/js";
+import { dispatchBridgeMessage, parseBridgeMessage } from "./utils/messages";
 import { safelyParseNumber } from "./utils/number";
+import { claimSession, confirmSessionReset } from "./utils/session";
 import { getInternalSettings } from "./utils/settings";
-import { generateRandomString } from "./utils/string";
-import { createHTML, EMPTY_SESSION_COOKIES_SCRIPT, isMessengerUrl, onlyInMessengerPage } from "./utils/webview";
+import { isMessengerUrl, MESSENGER_URL } from "./utils/url";
 
 export type MessengerProps = CustomerlySettings & {
   colorScheme?: "light" | "dark";
@@ -58,20 +50,6 @@ export type MessengerProps = CustomerlySettings & {
 };
 
 const ANIMATION_DURATION = 350;
-const BACKGROUND_RELOAD_TIMEOUT = 4 * 60 * 1000; // 4 minutes in milliseconds
-const JS_INVOCATION_TIMEOUT = 10 * 1000; // 10 seconds
-const CRASH_RELOAD_INTERVAL = 30 * 1000; // 30 seconds
-const MAX_QUEUED_SCRIPTS = 100;
-const WEBVIEW_KEY_LENGTH = 32;
-
-type PendingInvocation = {
-  resolve: (value: unknown) => void;
-  reject: (error: Error) => void;
-  timer: ReturnType<typeof setTimeout>;
-};
-
-// Outside the component: a host app may log out and unmount the provider in the same tick.
-let isSessionResetPending = false;
 
 const Messenger = forwardRef<SdkMethods, MessengerProps>(
   (
@@ -87,211 +65,64 @@ const Messenger = forwardRef<SdkMethods, MessengerProps>(
     const defaultColorScheme = useColorScheme();
     const { height: screenHeight } = useWindowDimensions();
 
-    const webViewRef = useRef<WebView>(null);
     const slideAnimationRef = useRef(new Animated.Value(0)).current;
-    const appStateRef = useRef(AppState.currentState);
     const callbacksRef = useRef<CustomerlyCallbacks>({});
-    const pendingInvocationsRef = useRef<Record<string, PendingInvocation>>({});
+    const settingsRef = useRef<InternalCustomerlySettings>(getInternalSettings(settingsProps));
 
-    const isPageReadyRef = useRef(false);
-    const queuedScriptsRef = useRef<string[]>([]);
-    const sessionRef = useRef(0);
-    const isReloadNeededRef = useRef(false);
-    const lastCrashReloadRef = useRef(0);
-
-    const [settings, setSettings] = useState<InternalCustomerlySettings>(getInternalSettings(settingsProps));
-    const settingsRef = useRef(settings);
     const [visible, setVisible] = useState(false);
-    // Also the token that the page sends with every bridge message.
-    const [webViewKey, setWebViewKey] = useState(() => generateRandomString(WEBVIEW_KEY_LENGTH));
-    const webViewKeyRef = useRef(webViewKey);
-    const [backgroundTimestamp, setBackgroundTimestamp] = useState<number | null>(null);
-    const [html, setHtml] = useState<string>();
+    const visibleRef = useRef(false);
 
     const { sendNotificationForNewMessage, requestNotificationPermissionIfNeeded, cancelNotifications } =
       useNotifications({
         notificationsModule,
         notificationChannelId,
         notificationChannelName,
-        settings,
+        settingsRef,
       });
 
     const colorScheme = colorSchemeProps ?? defaultColorScheme;
 
-    const applySettings = useCallback((newSettings: InternalCustomerlySettings) => {
-      settingsRef.current = newSettings;
-      setSettings(newSettings);
-    }, []);
-
-    const reloadPage = useCallback(() => {
-      isPageReadyRef.current = false;
-      isReloadNeededRef.current = false;
-      // The old document holds the old settings, so it must not be the one the new WebView loads.
-      setHtml(undefined);
-      webViewKeyRef.current = generateRandomString(WEBVIEW_KEY_LENGTH);
-      setWebViewKey(webViewKeyRef.current);
-    }, []);
-
-    // Generate the messenger HTML on mount and whenever the WebView is remounted
-    // (e.g. after a long background). Settings updates go through
-    // `customerly.update` instead, so they never trigger a full page reload.
+    // Before the bridge, which reads the outcome when it builds the first page.
     useEffect(() => {
-      let cancelled = false;
-      (async () => {
-        const generatedHtml = await createHTML(settingsRef.current, {
-          bridgeToken: webViewKey,
-          resetSession: isSessionResetPending,
-        });
-        if (!cancelled) {
-          setHtml(generatedHtml);
-        }
-      })();
-      return () => {
-        cancelled = true;
-      };
-    }, [webViewKey]);
-
-    // The page drops the calls it gets before the messenger is up, so they wait here until then.
-    const evaluateJavaScript = useCallback((script: string) => {
-      if (isPageReadyRef.current && webViewRef.current) {
-        webViewRef.current.injectJavaScript(onlyInMessengerPage(script));
-        return;
+      if (claimSession(settingsRef.current)) {
+        cancelNotifications();
       }
-
-      if (queuedScriptsRef.current.length < MAX_QUEUED_SCRIPTS) {
-        queuedScriptsRef.current = [...queuedScriptsRef.current, script];
-      }
+      // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    const handlePageReady = useCallback(() => {
-      isPageReadyRef.current = true;
-
-      const scripts = queuedScriptsRef.current;
-      queuedScriptsRef.current = [];
-      scripts.forEach(evaluateJavaScript);
-    }, [evaluateJavaScript]);
-
-    const evaluateJavaScriptAsync = useCallback((script: string) => {
-      return new Promise((resolve, reject) => {
-        if (!webViewRef.current) {
-          reject(new Error("WebView is not initialized"));
-          return;
-        }
-
-        const invocationId = generateRandomString(10);
-
-        const timer = setTimeout(() => {
-          if (pendingInvocationsRef.current[invocationId]) {
-            delete pendingInvocationsRef.current[invocationId];
-            reject(new Error("Timed out waiting for the WebView response"));
-          }
-        }, JS_INVOCATION_TIMEOUT);
-
-        pendingInvocationsRef.current[invocationId] = { resolve, reject, timer };
-
-        const wrappedScript = `
-          (async () => {
-            try {
-              const result = await (${script});
-              _customerlyPost({
-                type: 'jsInvocationResult',
-                id: '${invocationId}',
-                result
-              });
-            } catch (error) {
-              _customerlyPost({
-                type: 'jsInvocationResult',
-                id: '${invocationId}',
-                error: error.message
-              });
-            }
-          })();
-        `;
-
-        webViewRef.current.injectJavaScript(onlyInMessengerPage(wrappedScript));
-      });
-    }, []);
-
-    // Reject any in-flight async invocations when the WebView is torn down or
-    // remounted, so their promises never hang forever.
-    useEffect(() => {
-      const pending = pendingInvocationsRef.current;
-      return () => {
-        Object.values(pending).forEach(({ reject, timer }) => {
-          clearTimeout(timer);
-          reject(new Error("WebView was reloaded before the response arrived"));
-        });
-        pendingInvocationsRef.current = {};
-      };
-    }, [webViewKey]);
-
-    const handlePageLost = useCallback(() => {
-      isPageReadyRef.current = false;
-
-      const now = Date.now();
-      const isCrashLoop = now - lastCrashReloadRef.current < CRASH_RELOAD_INTERVAL;
-
-      if (appStateRef.current !== "active" || isCrashLoop) {
-        isReloadNeededRef.current = true;
-        return;
-      }
-
-      lastCrashReloadRef.current = now;
-      reloadPage();
-    }, [reloadPage]);
-
-    const checkAndReloadIfNeeded = useCallback(() => {
-      if (isReloadNeededRef.current) {
-        setBackgroundTimestamp(null);
-        reloadPage();
-        return;
-      }
-
-      if (!backgroundTimestamp) {
-        return;
-      }
-
-      const now = Date.now();
-      const timeInBackground = now - backgroundTimestamp;
-
-      if (timeInBackground > BACKGROUND_RELOAD_TIMEOUT) {
-        reloadPage();
-        setBackgroundTimestamp(null);
-      }
-    }, [backgroundTimestamp, reloadPage]);
-
-    useEffect(() => {
-      const handleAppStateChange = (nextAppState: AppStateStatus) => {
-        const wasActive = appStateRef.current === "active";
-        const isNowActive = nextAppState === "active";
-
-        appStateRef.current = nextAppState;
-
-        if (wasActive && !isNowActive) {
-          // App is going to background
-          setBackgroundTimestamp(Date.now());
-        } else if (!wasActive && isNowActive) {
-          // App is coming back to foreground
-          checkAndReloadIfNeeded();
-        }
-      };
-
-      const subscription = AppState.addEventListener("change", handleAppStateChange);
-
-      return () => subscription?.remove();
-    }, [checkAndReloadIfNeeded]);
+    const bridge = useWebViewBridge(settingsRef);
+    const {
+      webViewRef,
+      webViewKey,
+      html,
+      isPageReady,
+      isCurrentPage,
+      evaluateJavaScript,
+      evaluateJavaScriptAsync,
+      dropQueuedNavigation,
+      reloadPage,
+      reloadIfNeeded,
+      requireReload,
+      handlePageReady,
+      handleInvocationResult,
+      handlePageLost,
+    } = bridge;
 
     const show = useCallback(
       (withoutNavigation = false) => {
-        if (isReloadNeededRef.current) {
-          reloadPage();
+        reloadIfNeeded();
+
+        if (!withoutNavigation && !isPageReady()) {
+          // A new page starts from the home, unless it has a survey to present.
+          dropQueuedNavigation();
         }
 
-        evaluateJavaScript("customerly.open()");
-        if (!withoutNavigation) {
-          evaluateJavaScript(buildJsCall("_customerly_sdk.navigate", "/", true));
+        evaluateJavaScript("customerly.open()", "navigation");
+        if (!withoutNavigation && isPageReady()) {
+          evaluateJavaScript(buildJsCall("_customerly_sdk.navigate", "/", true), "navigation");
         }
 
+        visibleRef.current = true;
         setVisible(true);
 
         Animated.timing(slideAnimationRef, {
@@ -301,10 +132,13 @@ const Messenger = forwardRef<SdkMethods, MessengerProps>(
           useNativeDriver: true,
         }).start();
       },
-      [evaluateJavaScript, reloadPage, slideAnimationRef],
+      [dropQueuedNavigation, evaluateJavaScript, isPageReady, reloadIfNeeded, slideAnimationRef],
     );
 
     const hide = useCallback(() => {
+      visibleRef.current = false;
+      dropQueuedNavigation();
+
       Animated.timing(slideAnimationRef, {
         toValue: 0,
         duration: ANIMATION_DURATION,
@@ -316,9 +150,40 @@ const Messenger = forwardRef<SdkMethods, MessengerProps>(
           setVisible(false);
         }
       });
-    }, [slideAnimationRef]);
+    }, [dropQueuedNavigation, slideAnimationRef]);
 
-    const back = useCallback(() => evaluateJavaScript("_customerly_sdk.back()"), [evaluateJavaScript]);
+    // For when the page cannot close the chat itself, which would call `onChatClosed`.
+    const closeChat = useCallback(() => {
+      if (!visibleRef.current) {
+        return;
+      }
+
+      hide();
+
+      try {
+        callbacksRef.current.onChatClosed?.();
+      } catch (error) {
+        if (__DEV__) {
+          console.warn("[Customerly] The onChatClosed handler threw.", error);
+        }
+      }
+    }, [hide]);
+
+    const back = useCallback(() => {
+      if (isPageReady()) {
+        evaluateJavaScript("_customerly_sdk.back()");
+      } else {
+        closeChat();
+      }
+    }, [closeChat, evaluateJavaScript, isPageReady]);
+
+    const { sessionRef, update, logout } = useMessengerSession({
+      settingsProps,
+      settingsRef,
+      bridge,
+      cancelNotifications,
+      closeChat,
+    });
 
     const registerCallback = useCallback(
       <T extends keyof CustomerlyCallbacks>(name: T, callback: CustomerlyCallbacks[T]) => {
@@ -334,69 +199,6 @@ const Messenger = forwardRef<SdkMethods, MessengerProps>(
     const removeAllCallbacks = useCallback(() => {
       callbacksRef.current = {};
     }, []);
-
-    const startNewSession = useCallback(
-      (newSettings: InternalCustomerlySettings) => {
-        isSessionResetPending = true;
-        sessionRef.current += 1;
-        webViewRef.current?.injectJavaScript(onlyInMessengerPage(EMPTY_SESSION_COOKIES_SCRIPT));
-        queuedScriptsRef.current = [];
-        applySettings(newSettings);
-        cancelNotifications();
-        reloadPage();
-      },
-      [applySettings, cancelNotifications, reloadPage],
-    );
-
-    const update = useCallback(
-      (newSettings: InternalCustomerlySettings) => {
-        const mergedSettings = mergeSettings(settingsRef.current, newSettings);
-
-        if (isDifferentUser(settingsRef.current, newSettings)) {
-          startNewSession(mergedSettings);
-          return;
-        }
-
-        applySettings(mergedSettings);
-        evaluateJavaScript(buildJsCall("customerly.update", newSettings));
-      },
-      [applySettings, evaluateJavaScript, startNewSession],
-    );
-
-    const logout = useCallback(() => {
-      startNewSession(clearIdentity(settingsRef.current));
-      hide();
-
-      try {
-        callbacksRef.current.onChatClosed?.();
-      } catch (error) {
-        if (__DEV__) {
-          console.warn("[Customerly] The onChatClosed handler threw during logout.", error);
-        }
-      }
-    }, [hide, startNewSession]);
-
-    const { appId, userId, email, emailHash, name, attributes, company } = settingsProps;
-    const userPropsRef = useRef<CustomerlySettings>(settingsProps);
-    userPropsRef.current = { appId, userId, email, emailHash, name, attributes, company };
-
-    const identityProps = JSON.stringify([userId, email, emailHash]);
-    const lastIdentityPropsRef = useRef(identityProps);
-
-    useEffect(() => {
-      if (lastIdentityPropsRef.current === identityProps) {
-        return;
-      }
-
-      lastIdentityPropsRef.current = identityProps;
-      const newSettings = getInternalSettings(userPropsRef.current);
-
-      if (isIdentified(newSettings)) {
-        update(newSettings);
-      } else if (isIdentified(settingsRef.current)) {
-        logout();
-      }
-    }, [identityProps, logout, update]);
 
     useImperativeHandle(
       ref,
@@ -414,25 +216,28 @@ const Messenger = forwardRef<SdkMethods, MessengerProps>(
             evaluateJavaScript(buildJsCall("customerly.registerLead", email, attributes)),
           showNewMessage: (message: string) => {
             show();
-            evaluateJavaScript(buildJsCall("customerly.showNewMessage", message));
+            evaluateJavaScript(buildJsCall("customerly.showNewMessage", message), "navigation");
           },
           sendNewMessage: (message: string) => {
             show();
-            evaluateJavaScript(buildJsCall("customerly.sendNewMessage", message));
+            evaluateJavaScript(buildJsCall("customerly.sendNewMessage", message), "message");
           },
           showBookMeeting: () => {
             show();
-            evaluateJavaScript("customerly.showBookMeeting()");
+            evaluateJavaScript("customerly.showBookMeeting()", "navigation");
           },
           navigateToConversation: (conversationId: number) =>
-            evaluateJavaScript(buildJsCall("_customerly_sdk.navigateToConversation", conversationId)),
+            evaluateJavaScript(buildJsCall("_customerly_sdk.navigateToConversation", conversationId), "navigation"),
           showArticle: (collectionSlugOrArticleId: string | number, articleSlug?: string) => {
             show();
-            evaluateJavaScript(buildJsCall("customerly.showArticle", collectionSlugOrArticleId, articleSlug));
+            evaluateJavaScript(
+              buildJsCall("customerly.showArticle", collectionSlugOrArticleId, articleSlug),
+              "navigation",
+            );
           },
-          event: (name: string) => evaluateJavaScript(buildJsCall("customerly.event", name)),
+          event: (name: string) => evaluateJavaScript(buildJsCall("customerly.event", name), "tracking"),
           attribute: (name: string, value: unknown) =>
-            evaluateJavaScript(buildJsCall("customerly.attribute", name, value)),
+            evaluateJavaScript(buildJsCall("customerly.attribute", name, value), "tracking"),
           getUnreadConversationsCount: async () =>
             safelyParseNumber(await evaluateJavaScriptAsync("customerly.unreadConversationsCount")),
           getUnreadMessagesCount: async () =>
@@ -526,173 +331,55 @@ const Messenger = forwardRef<SdkMethods, MessengerProps>(
       return () => backHandler.remove();
     }, [back, visible]);
 
+    const handleNewMessage = useCallback(
+      async (message: Message) => {
+        const session = sessionRef.current;
+
+        // A rejected notification must not swallow the host app's callback.
+        try {
+          await sendNotificationForNewMessage(message);
+        } catch (error) {
+          if (__DEV__) {
+            console.warn("[Customerly] Could not post a notification for an incoming message.", error);
+          }
+        }
+
+        if (session === sessionRef.current) {
+          callbacksRef.current.onNewMessageReceived?.(message);
+        }
+      },
+      [sendNotificationForNewMessage, sessionRef],
+    );
+
     const handleMessage = useCallback(
       async (event: WebViewMessageEvent) => {
-        let message;
+        const message = parseBridgeMessage(event.nativeEvent.data, webViewKey);
 
-        try {
-          message = JSON.parse(event.nativeEvent.data);
-        } catch {
-          // The page posts messages the SDK does not own, so non-JSON is expected, not an error.
-          return;
-        }
-
-        // Sent by an embedded frame, or by a page that has already been replaced.
-        if (message?.token !== webViewKeyRef.current) {
+        // The page may have been replaced already.
+        if (!message || !isCurrentPage()) {
           return;
         }
 
         try {
-          switch (message?.type) {
-            case "jsInvocationResult": {
-              const pending = pendingInvocationsRef.current[message.id];
-              if (pending) {
-                clearTimeout(pending.timer);
-                delete pendingInvocationsRef.current[message.id];
-
-                if (message.error) {
-                  pending.reject(new Error(message.error));
-                } else {
-                  pending.resolve(message.result);
-                }
-              }
-              break;
-            }
-            case "sessionReset": {
-              isSessionResetPending = false;
-              break;
-            }
-            case "onChatClosed": {
-              hide();
-              callbacksRef.current.onChatClosed?.();
-              break;
-            }
-            case "onChatOpened": {
-              callbacksRef.current.onChatOpened?.();
-              break;
-            }
-            case "onHelpCenterArticleOpened": {
-              if (message.data) {
-                callbacksRef.current.onHelpCenterArticleOpened?.(message.data);
-              }
-              break;
-            }
-            case "onLeadGenerated": {
-              if (message.data?.email) {
-                callbacksRef.current.onLeadGenerated?.(message.data.email);
-              }
-              break;
-            }
-            case "onMessageRead": {
-              if (message.data) {
-                const { conversationId, conversationMessageId } = message.data;
-                callbacksRef.current.onMessageRead?.(conversationId, conversationMessageId);
-              }
-              break;
-            }
-            case "onMessengerInitialized": {
-              handlePageReady();
-              callbacksRef.current.onMessengerInitialized?.();
-              break;
-            }
-            case "onMessengerLoadFailed": {
-              // The first ping failed, but the messenger is up: an update() with a valid identity can recover it.
-              handlePageReady();
-              callbacksRef.current.onMessengerLoadFailed?.(message.data ?? {});
-              break;
-            }
-            case "onNewConversation": {
-              if (message.data) {
-                const { message: msg, attachments = [] } = message.data;
-                callbacksRef.current.onNewConversation?.(msg, attachments);
-              }
-              break;
-            }
-            case "onNewMessageReceived": {
-              if (message.data) {
-                const newMessage = message.data as Message;
-                const session = sessionRef.current;
-
-                // A rejected notification must not swallow the host app's callback.
-                try {
-                  await sendNotificationForNewMessage(newMessage);
-                } catch (error) {
-                  if (__DEV__) {
-                    console.warn("[Customerly] Could not post a notification for an incoming message.", error);
-                  }
-                }
-
-                if (session === sessionRef.current) {
-                  callbacksRef.current.onNewMessageReceived?.(newMessage);
-                }
-              }
-              break;
-            }
-            case "onNewConversationReceived": {
-              if (message.data?.conversationId) {
-                callbacksRef.current.onNewConversationReceived?.(message.data.conversationId);
-              }
-              break;
-            }
-            case "onProfilingQuestionAnswered": {
-              if (message.data) {
-                const { attribute, value } = message.data;
-                callbacksRef.current.onProfilingQuestionAnswered?.(attribute, value);
-              }
-              break;
-            }
-            case "onProfilingQuestionAsked": {
-              if (message.data?.attribute) {
-                callbacksRef.current.onProfilingQuestionAsked?.(message.data.attribute);
-              }
-              break;
-            }
-            case "onRealtimeVideoAnswered": {
-              if (message.data) {
-                callbacksRef.current.onRealtimeVideoAnswered?.(message.data);
-              }
-              break;
-            }
-            case "onRealtimeVideoCanceled": {
-              callbacksRef.current.onRealtimeVideoCanceled?.();
-              break;
-            }
-            case "onRealtimeVideoReceived": {
-              show();
-              if (message.data) {
-                callbacksRef.current.onRealtimeVideoReceived?.(message.data);
-              }
-              break;
-            }
-            case "onRealtimeVideoRejected": {
-              callbacksRef.current.onRealtimeVideoRejected?.();
-              break;
-            }
-            case "onSurveyAnswered": {
-              callbacksRef.current.onSurveyAnswered?.();
-              break;
-            }
-            case "onSurveyPresented": {
-              show(true);
-              if (message.data) {
-                callbacksRef.current.onSurveyPresented?.(message.data);
-              }
-              break;
-            }
-            case "onSurveyRejected": {
-              callbacksRef.current.onSurveyRejected?.();
-              break;
-            }
-          }
+          await dispatchBridgeMessage(message, {
+            callbacks: callbacksRef.current,
+            show,
+            hide,
+            onInvocationResult: handleInvocationResult,
+            onSessionReset: confirmSessionReset,
+            onPageReady: handlePageReady,
+            onPageFailed: requireReload,
+            onNewMessage: handleNewMessage,
+          });
         } catch (error) {
           // A throwing host-app callback must not tear down the bridge, but dropping it silently
           // makes the callback look like it never fired.
           if (__DEV__) {
-            console.warn(`[Customerly] A handler threw while dispatching "${message?.type}".`, error);
+            console.warn(`[Customerly] A handler threw while dispatching "${message.type}".`, error);
           }
         }
       },
-      [handlePageReady, hide, sendNotificationForNewMessage, show],
+      [handleInvocationResult, handleNewMessage, handlePageReady, hide, isCurrentPage, requireReload, show, webViewKey],
     );
 
     // Android lets a navigation through when the JS thread takes too long to refuse it.
@@ -754,7 +441,7 @@ const Messenger = forwardRef<SdkMethods, MessengerProps>(
                 // scroll and only adds ways to displace the page. Content scrolls web-side.
                 scrollEnabled={false}
                 sharedCookiesEnabled={true}
-                source={{ uri: "https://customerly.io/", baseUrl: "https://customerly.io/", html }}
+                source={{ uri: MESSENGER_URL, baseUrl: MESSENGER_URL, html }}
                 thirdPartyCookiesEnabled={true}
                 onContentProcessDidTerminate={handlePageLost}
                 onRenderProcessGone={handlePageLost}
