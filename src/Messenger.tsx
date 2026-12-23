@@ -24,7 +24,7 @@ import { buildJsCall } from "./utils/js";
 import { safelyParseNumber } from "./utils/number";
 import { getInternalSettings } from "./utils/settings";
 import { generateRandomString } from "./utils/string";
-import { createHTML, EMPTY_SESSION_COOKIES_SCRIPT } from "./utils/webview";
+import { createHTML, EMPTY_SESSION_COOKIES_SCRIPT, isMessengerUrl, onlyInMessengerPage } from "./utils/webview";
 
 export type MessengerProps = CustomerlySettings & {
   colorScheme?: "light" | "dark";
@@ -62,6 +62,7 @@ const BACKGROUND_RELOAD_TIMEOUT = 4 * 60 * 1000; // 4 minutes in milliseconds
 const JS_INVOCATION_TIMEOUT = 10 * 1000; // 10 seconds
 const CRASH_RELOAD_INTERVAL = 30 * 1000; // 30 seconds
 const MAX_QUEUED_SCRIPTS = 100;
+const WEBVIEW_KEY_LENGTH = 32;
 
 type PendingInvocation = {
   resolve: (value: unknown) => void;
@@ -101,7 +102,8 @@ const Messenger = forwardRef<SdkMethods, MessengerProps>(
     const [settings, setSettings] = useState<InternalCustomerlySettings>(getInternalSettings(settingsProps));
     const settingsRef = useRef(settings);
     const [visible, setVisible] = useState(false);
-    const [webViewKey, setWebViewKey] = useState(() => generateRandomString(10));
+    // Also the token that the page sends with every bridge message.
+    const [webViewKey, setWebViewKey] = useState(() => generateRandomString(WEBVIEW_KEY_LENGTH));
     const webViewKeyRef = useRef(webViewKey);
     const [backgroundTimestamp, setBackgroundTimestamp] = useState<number | null>(null);
     const [html, setHtml] = useState<string>();
@@ -126,7 +128,7 @@ const Messenger = forwardRef<SdkMethods, MessengerProps>(
       isReloadNeededRef.current = false;
       // The old document holds the old settings, so it must not be the one the new WebView loads.
       setHtml(undefined);
-      webViewKeyRef.current = generateRandomString(10);
+      webViewKeyRef.current = generateRandomString(WEBVIEW_KEY_LENGTH);
       setWebViewKey(webViewKeyRef.current);
     }, []);
 
@@ -137,6 +139,7 @@ const Messenger = forwardRef<SdkMethods, MessengerProps>(
       let cancelled = false;
       (async () => {
         const generatedHtml = await createHTML(settingsRef.current, {
+          bridgeToken: webViewKey,
           resetSession: isSessionResetPending,
         });
         if (!cancelled) {
@@ -151,7 +154,7 @@ const Messenger = forwardRef<SdkMethods, MessengerProps>(
     // The page drops the calls it gets before the messenger is up, so they wait here until then.
     const evaluateJavaScript = useCallback((script: string) => {
       if (isPageReadyRef.current && webViewRef.current) {
-        webViewRef.current.injectJavaScript(script);
+        webViewRef.current.injectJavaScript(onlyInMessengerPage(script));
         return;
       }
 
@@ -190,23 +193,22 @@ const Messenger = forwardRef<SdkMethods, MessengerProps>(
           (async () => {
             try {
               const result = await (${script});
-              window.ReactNativeWebView.postMessage(JSON.stringify({
+              _customerlyPost({
                 type: 'jsInvocationResult',
                 id: '${invocationId}',
                 result
-              }));
+              });
             } catch (error) {
-              window.ReactNativeWebView.postMessage(JSON.stringify({
+              _customerlyPost({
                 type: 'jsInvocationResult',
                 id: '${invocationId}',
                 error: error.message
-              }));
+              });
             }
           })();
-          true;
         `;
 
-        webViewRef.current.injectJavaScript(wrappedScript);
+        webViewRef.current.injectJavaScript(onlyInMessengerPage(wrappedScript));
       });
     }, []);
 
@@ -223,7 +225,7 @@ const Messenger = forwardRef<SdkMethods, MessengerProps>(
       };
     }, [webViewKey]);
 
-    const handleContentProcessGone = useCallback(() => {
+    const handlePageLost = useCallback(() => {
       isPageReadyRef.current = false;
 
       const now = Date.now();
@@ -337,7 +339,7 @@ const Messenger = forwardRef<SdkMethods, MessengerProps>(
       (newSettings: InternalCustomerlySettings) => {
         isSessionResetPending = true;
         sessionRef.current += 1;
-        webViewRef.current?.injectJavaScript(EMPTY_SESSION_COOKIES_SCRIPT);
+        webViewRef.current?.injectJavaScript(onlyInMessengerPage(EMPTY_SESSION_COOKIES_SCRIPT));
         queuedScriptsRef.current = [];
         applySettings(newSettings);
         cancelNotifications();
@@ -526,17 +528,17 @@ const Messenger = forwardRef<SdkMethods, MessengerProps>(
 
     const handleMessage = useCallback(
       async (event: WebViewMessageEvent) => {
-        // Sent by a page that has already been replaced.
-        if (webViewKey !== webViewKeyRef.current) {
-          return;
-        }
-
         let message;
 
         try {
           message = JSON.parse(event.nativeEvent.data);
         } catch {
           // The page posts messages the SDK does not own, so non-JSON is expected, not an error.
+          return;
+        }
+
+        // Sent by an embedded frame, or by a page that has already been replaced.
+        if (message?.token !== webViewKeyRef.current) {
           return;
         }
 
@@ -690,11 +692,21 @@ const Messenger = forwardRef<SdkMethods, MessengerProps>(
           }
         }
       },
-      [handlePageReady, hide, sendNotificationForNewMessage, show, webViewKey],
+      [handlePageReady, hide, sendNotificationForNewMessage, show],
+    );
+
+    // Android lets a navigation through when the JS thread takes too long to refuse it.
+    const handleNavigationStateChange = useCallback(
+      ({ url }: WebViewNavigation) => {
+        if (url && !isMessengerUrl(url)) {
+          handlePageLost();
+        }
+      },
+      [handlePageLost],
     );
 
     const handleShouldStartLoadWithRequest = useCallback((event: WebViewNavigation) => {
-      if (event.url.startsWith("https://customerly.io/") || event.url === "about:blank") {
+      if (isMessengerUrl(event.url)) {
         return true;
       }
 
@@ -735,6 +747,7 @@ const Messenger = forwardRef<SdkMethods, MessengerProps>(
                 mediaPlaybackRequiresUserAction={false}
                 originWhitelist={["*"]}
                 onMessage={handleMessage}
+                onNavigationStateChange={handleNavigationStateChange}
                 onShouldStartLoadWithRequest={handleShouldStartLoadWithRequest}
                 ref={webViewRef}
                 // The document is pinned in `createHTML`, so the outer scroll view has nothing to
@@ -743,8 +756,8 @@ const Messenger = forwardRef<SdkMethods, MessengerProps>(
                 sharedCookiesEnabled={true}
                 source={{ uri: "https://customerly.io/", baseUrl: "https://customerly.io/", html }}
                 thirdPartyCookiesEnabled={true}
-                onContentProcessDidTerminate={handleContentProcessGone}
-                onRenderProcessGone={handleContentProcessGone}
+                onContentProcessDidTerminate={handlePageLost}
+                onRenderProcessGone={handlePageLost}
               />
             ) : null}
           </KeyboardAvoidingView>

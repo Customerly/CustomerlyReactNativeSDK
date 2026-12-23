@@ -30,8 +30,8 @@ The data flow is a three-layer bridge. When changing SDK behavior, you usually t
 
 ### The WebView bridge (both directions)
 
-- **RN → Web:** `evaluateJavaScript` injects strings via `webViewRef.injectJavaScript`. Build the injected call with `buildJsCall(fn, ...args)` from `src/utils/js.ts`, which JSON-encodes every argument so strings containing quotes/backslashes/newlines cannot break the call or inject JS (e.g. an apostrophe in `showNewMessage`). Do **not** hand-interpolate string args. `evaluateJavaScriptAsync` wraps the script in an async IIFE that posts the result back with a random `invocationId`, returns a Promise resolved when the matching `jsInvocationResult` arrives, and rejects on a 10s timeout or when the WebView is torn down (this is how `getUnreadMessagesCount`/`getUnreadConversationsCount` work).
-- **Web → RN:** `src/utils/webview.ts` builds the HTML page. It embeds the Customerly launcher snippet and registers every `customerly.on*` callback so each one does `window.ReactNativeWebView.postMessage(JSON.stringify({type, data}))`. `Messenger`'s `handleMessage` switch dispatches those messages to the registered RN callbacks (stored in a `callbacksRef`, not state, managed by `registerCallback`/`removeCallback`). Callback payload types live in `src/typings/` (one file per payload) and are the authoritative shapes the web messenger emits — `callbacks.ts` imports them, it does not redefine them.
+- **RN → Web:** `evaluateJavaScript` injects strings via `webViewRef.injectJavaScript`. Build the injected call with `buildJsCall(fn, ...args)` from `src/utils/js.ts`, which JSON-encodes every argument so strings containing quotes/backslashes/newlines cannot break the call or inject JS (e.g. an apostrophe in `showNewMessage`). Do **not** hand-interpolate string args. Every injected script goes through `onlyInMessengerPage`, so it never runs in a page that replaced the messenger. `evaluateJavaScriptAsync` wraps the script in an async IIFE that posts the result back with a random `invocationId`, returns a Promise resolved when the matching `jsInvocationResult` arrives, and rejects on a 10s timeout or when the WebView is torn down (this is how `getUnreadMessagesCount`/`getUnreadConversationsCount` work).
+- **Web → RN:** `src/utils/webview.ts` builds the HTML page. It embeds the Customerly launcher snippet and registers every `customerly.on*` callback so each one calls `_customerlyPost({type, data})`, which adds the page's bridge token (the `webViewKey`) and posts to React Native. `handleMessage` drops any message without the current token: frames embedded in messages and articles reach the same native bridge on Android. Never post to `window.ReactNativeWebView` directly. `Messenger`'s `handleMessage` switch dispatches those messages to the registered RN callbacks (stored in a `callbacksRef`, not state, managed by `registerCallback`/`removeCallback`). Callback payload types live in `src/typings/` (one file per payload) and are the authoritative shapes the web messenger emits — `callbacks.ts` imports them, it does not redefine them.
 - Two distinct JS objects are used from RN: the public `customerly` global (open, event, attribute, showNewMessage…) and an internal `_customerly_sdk` (navigate, back, navigateToConversation). Don't assume a method exists on both.
 
 ### Settings translation
@@ -51,11 +51,11 @@ The web messenger deliberately splits naming: **user identity** is snake_case (`
 
 ### Lifecycle details worth knowing
 
-- When the web content process dies the WebView is remounted, at most once every 30 seconds; otherwise it waits for the next foreground or `show()`.
+- When the web content process dies, or another page takes over the top frame, the WebView is remounted, at most once every 30 seconds; otherwise it waits for the next foreground or `show()`.
 - The WebView is remounted (new `webViewKey`) if the app was backgrounded for more than `BACKGROUND_RELOAD_TIMEOUT` (4 min), forcing a fresh messenger session.
 - Show/hide is a slide `Animated` transform, not conditional mounting — the WebView stays alive when hidden (`pointerEvents: none`, `opacity: 0`).
 - Hardware back (Android) is intercepted while visible and mapped to `back()`.
-- `onShouldStartLoadWithRequest` keeps `customerly.io` / `about:blank` navigations in the WebView and opens all other URLs in the system browser via `Linking`.
+- `onShouldStartLoadWithRequest` keeps navigations to the messenger document (`https://customerly.io/`) and `about:blank` in the WebView and opens all other URLs in the system browser via `Linking`.
 
 ## Conventions
 

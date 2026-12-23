@@ -1,9 +1,10 @@
 /**
  * A notification as the SDK reads it back from the notification module (on a
- * press event or as the initial notification). Only `data` is used — it carries
- * the {@link import("./message").Message} the notification was built from.
+ * press event or as the initial notification). `data` carries the
+ * {@link import("./message").Message} the notification was built from.
  */
 export type InjectedNotification = {
+  id?: string;
   data?: unknown;
 };
 

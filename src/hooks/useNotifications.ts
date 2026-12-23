@@ -29,8 +29,19 @@ type UseNotificationsPayload = {
   cancelNotifications: () => Promise<void>;
 };
 
-const isMessage = (data: unknown): data is Message => {
-  return typeof data === "object" && data !== null && "accountId" in data && "message" in data;
+// Notification data can come back from the OS with its numbers turned into strings.
+const isConversationId = (value: unknown): boolean =>
+  (typeof value === "number" || typeof value === "string") && Number(value) > 0;
+
+const isMessageText = (value: unknown): boolean => value === undefined || value === null || typeof value === "string";
+
+const getConversationId = ({ id, data }: InjectedNotification): number | undefined => {
+  if (typeof data !== "object" || data === null || !("conversationId" in data)) {
+    return undefined;
+  }
+
+  const isFromMessenger = id?.startsWith(NOTIFICATION_ID_PREFIX) || ("accountId" in data && "message" in data);
+  return isFromMessenger && isConversationId(data.conversationId) ? Number(data.conversationId) : undefined;
 };
 
 let hasWarnedAboutMissingModule = false;
@@ -60,8 +71,10 @@ export const useNotifications = ({
   const sessionRef = useRef(0);
 
   const handleNotificationPress = (notification: InjectedNotification) => {
-    if (isMessage(notification.data)) {
-      Customerly.navigateToConversation(notification.data.conversationId);
+    const conversationId = getConversationId(notification);
+
+    if (conversationId !== undefined) {
+      Customerly.navigateToConversation(conversationId);
       Customerly.show(true);
     }
   };
@@ -111,6 +124,10 @@ export const useNotifications = ({
     async (message: Message) => {
       if (!notificationsModule) {
         warnAboutMissingModuleOnce();
+        return;
+      }
+
+      if (!isMessageText(message.message) || !isConversationId(message.conversationId)) {
         return;
       }
 

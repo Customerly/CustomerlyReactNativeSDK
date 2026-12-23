@@ -45,6 +45,7 @@ jest.mock("react-native-webview", () => {
 
 import { createElement, createRef } from "react";
 import { act, create, ReactTestRenderer } from "react-test-renderer";
+import { Customerly } from "../Customerly";
 import Messenger, { MessengerProps } from "../Messenger";
 import { SdkMethods } from "../typings/sdk-methods";
 
@@ -70,9 +71,13 @@ describe("Messenger session", () => {
     act(async () => renderer.update(createElement(Messenger, { ...props, ref })));
   const webView = () => renderer.root.findByType("MockWebView" as never);
   const html = (): string => webView().props.source.html;
+  const token = (): string => html().match(/token: "(\w+)"/)![1];
   // Not awaited: the handler may be waiting for the notification module.
   const post = (type: string, data?: unknown) =>
-    act(async () => void webView().props.onMessage({ nativeEvent: { data: JSON.stringify({ type, data }) } }));
+    act(
+      async () =>
+        void webView().props.onMessage({ nativeEvent: { data: JSON.stringify({ type, data, token: token() }) } }),
+    );
   const run = (action: (sdk: SdkMethods) => void) => act(async () => action(ref.current!));
 
   beforeEach(() => {
@@ -166,11 +171,38 @@ describe("Messenger session", () => {
   it("ignores the messages of a page that was replaced", async () => {
     await render(userA);
     const { onMessage } = webView().props;
+    const oldToken = token();
     await run((sdk) => sdk.logout());
-    await act(async () => onMessage({ nativeEvent: { data: '{"type":"sessionReset"}' } }));
+    await act(async () =>
+      onMessage({ nativeEvent: { data: JSON.stringify({ type: "sessionReset", token: oldToken }) } }),
+    );
     await run((sdk) => sdk.reset());
 
     expect(html()).toContain(RESET_MARKER);
+  });
+
+  it.each([undefined, "guess"])("ignores a message from an embedded frame (token %p)", async (forgedToken) => {
+    await render(userA);
+    const onLeadGenerated = jest.fn();
+    await run((sdk) => sdk.setOnLeadGenerated(onLeadGenerated));
+    const data = JSON.stringify({ type: "onLeadGenerated", data: { email: "x@example.com" }, token: forgedToken });
+    await act(async () => webView().props.onMessage({ nativeEvent: { data } }));
+    expect(onLeadGenerated).not.toHaveBeenCalled();
+
+    await post("onLeadGenerated", { email: "x@example.com" });
+    expect(onLeadGenerated).toHaveBeenCalledWith("x@example.com");
+  });
+
+  it("goes back to the messenger when another page takes over the WebView", async () => {
+    await render(userA);
+    const oldToken = token();
+    for (const url of ["https://customerly.io/", "about:blank"]) {
+      await act(async () => webView().props.onNavigationStateChange({ url }));
+      expect(token()).toBe(oldToken);
+    }
+
+    await act(async () => webView().props.onNavigationStateChange({ url: "https://example.com/" }));
+    expect(token()).not.toBe(oldToken);
   });
 
   it("does not hand a message of the previous user to the host app after the logout", async () => {
@@ -228,7 +260,10 @@ describe("Messenger session", () => {
     expect(mockInjectJavaScript).not.toHaveBeenCalled();
 
     await post("onMessengerInitialized");
-    expect(mockInjectJavaScript.mock.calls.flat()).toEqual(['customerly.event("one")', 'customerly.event("two")']);
+    expect(mockInjectJavaScript.mock.calls.flat()).toEqual([
+      expect.stringContaining('customerly.event("one")'),
+      expect.stringContaining('customerly.event("two")'),
+    ]);
   });
 
   it("follows the identity props", async () => {
@@ -294,5 +329,82 @@ describe("Messenger session", () => {
     await run((sdk) => sdk.logout());
 
     expect(cancelDisplayedNotification.mock.calls).toEqual([["customerly-message-1"]]);
+  });
+
+  it.each([
+    [1, { accountId: 1, message: "hello", conversationId: 7 }],
+    [0, { accountId: 1, message: { text: "hello" }, conversationId: 7 }],
+    [0, { accountId: 1, message: "hello", conversationId: { id: 7 } }],
+    [0, { accountId: 1, message: "hello" }],
+  ])("posts %d notifications for %j", async (times, data) => {
+    const displayNotification = jest.fn(async () => "id");
+    await render({
+      ...userA,
+      notificationsModule: {
+        requestPermission: async () => ({ authorizationStatus: 1 }),
+        createChannel: async ({ id }) => id,
+        displayNotification,
+        onForegroundEvent: () => () => {},
+        getInitialNotification: async () => null,
+      },
+    });
+    await post("onNewMessageReceived", data);
+
+    expect(displayNotification).toHaveBeenCalledTimes(times);
+  });
+
+  it.each([
+    [7, { id: "customerly-message-1", data: { conversationId: "7" } }],
+    [7, { id: "from-an-older-version", data: { accountId: 1, message: "hello", conversationId: 7 } }],
+    [undefined, { id: "host-app", data: { conversationId: 7 } }],
+    [undefined, { id: "customerly-message-1", data: { conversationId: "x" } }],
+  ])("opens conversation %p when %j is tapped", async (conversationId, notification) => {
+    const navigate = jest.spyOn(Customerly, "navigateToConversation").mockImplementation(() => {});
+    const show = jest.spyOn(Customerly, "show").mockImplementation(() => {});
+    await render({
+      ...userA,
+      notificationsModule: {
+        requestPermission: async () => ({ authorizationStatus: 1 }),
+        createChannel: async ({ id }) => id,
+        displayNotification: async () => "id",
+        onForegroundEvent: () => () => {},
+        getInitialNotification: async () => ({ notification }),
+      },
+    });
+
+    expect(navigate.mock.calls).toEqual(conversationId === undefined ? [] : [[conversationId]]);
+    navigate.mockRestore();
+    show.mockRestore();
+  });
+
+  it("gets the result of an async call from a script that uses the page's own bridge function", async () => {
+    await render(userA);
+    const page = {
+      window: { location: { origin: "https://customerly.io" } },
+      customerly: { unreadMessagesCount: 3 },
+      _customerlyPost: (message: object) =>
+        void webView().props.onMessage({ nativeEvent: { data: JSON.stringify({ ...message, token: token() }) } }),
+    };
+    mockInjectJavaScript.mockImplementationOnce((script: string) => {
+      expect(script).not.toContain(token());
+      new Function(...Object.keys(page), script)(...Object.values(page));
+    });
+
+    await expect(ref.current!.getUnreadMessagesCount()).resolves.toBe(3);
+  });
+
+  it("empties the cookies on logout only in the messenger page", async () => {
+    await render(userA);
+    await run((sdk) => sdk.logout());
+    const script = mockInjectJavaScript.mock.calls
+      .map(([call]) => call)
+      .find((call) => call.includes("customerly_jwt"));
+    const document = { cookie: "" };
+    const runOn = (origin: string) => new Function("window", "document", script)({ location: { origin } }, document);
+
+    runOn("https://example.com");
+    expect(document.cookie).toBe("");
+    runOn("https://customerly.io");
+    expect(document.cookie).not.toBe("");
   });
 });
