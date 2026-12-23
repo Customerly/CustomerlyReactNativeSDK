@@ -27,14 +27,14 @@ jobs:
       tag: ${{ steps.release.outputs.tag }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           # Full history + tags so release-it can compute the version and the changelog.
           fetch-depth: 0
           persist-credentials: false
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: ".nvmrc"
 
@@ -42,7 +42,7 @@ jobs:
         run: corepack enable
 
       - name: Set up Node cache
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: ".nvmrc"
           cache: yarn
@@ -72,11 +72,12 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - name: Upload the release
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release
           path: release/
           if-no-files-found: error
+          overwrite: true
 
   # Installs nothing: it only pushes and publishes what `prepare` built.
   publish:
@@ -89,33 +90,59 @@ jobs:
       TAG: ${{ needs.prepare.outputs.tag }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: ".nvmrc"
           registry-url: "https://registry.npmjs.org"
 
       - name: Download the release
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: release
           path: ${{ runner.temp }}/release
 
+      # `prepare` ran third-party code, so its output is checked against the commit this run started from.
+      - name: Check the release
+        run: bash .github/scripts/check-release.sh "$RUNNER_TEMP/release" "$RUNNER_TEMP/package.tgz"
+
+      # Before the push: a rejected token must not leave a tag without a package.
+      - name: Check the npm token
+        run: npm whoami
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+      # The next steps skip what an earlier attempt already did, so "Re-run failed jobs" completes a release.
       - name: Push the release commit and tag
         run: |
-          git fetch "$RUNNER_TEMP/release/release.bundle" "refs/tags/$TAG:refs/tags/$TAG"
-          git push --atomic origin "$TAG^{commit}:refs/heads/master" "refs/tags/$TAG"
+          remote_tag="$(git ls-remote origin "refs/tags/$TAG" | cut -f1)"
+          if [ "$remote_tag" = "$(git rev-parse "refs/tags/$TAG")" ]; then
+            echo "$TAG is already on the remote"
+          else
+            git push --atomic origin "refs/tags/$TAG^{commit}:refs/heads/master" "refs/tags/$TAG:refs/tags/$TAG"
+          fi
 
       - name: Publish to npm
-        run: npm publish "$RUNNER_TEMP"/release/*.tgz --ignore-scripts
+        run: |
+          name="$(jq -r .name package.json)"
+          if [ -n "$(npm view "$name@${TAG#v}" version 2>/dev/null || true)" ]; then
+            echo "$name@${TAG#v} is already on npm"
+          else
+            npm publish "$RUNNER_TEMP/package.tgz" --ignore-scripts
+          fi
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
       - name: Create the GitHub release
-        run: gh release create "$TAG" --verify-tag --title "Release ${TAG#v}" --notes-file "$RUNNER_TEMP/release/notes.md"
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "The GitHub release $TAG already exists"
+          else
+            gh release create "$TAG" --verify-tag --title "Release ${TAG#v}" --notes-file "$RUNNER_TEMP/release/notes.md"
+          fi
         env:
           GH_TOKEN: ${{ github.token }}

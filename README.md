@@ -500,6 +500,7 @@ To release a new version of the SDK, you need to:
 
 1. Go to GitHub Actions and run the `Release` workflow on `master`
 2. The workflow builds the SDK, then publishes it to npm once the `release` environment is approved
+3. If the `publish` job fails halfway, use **Re-run failed jobs**: it skips the steps already done. "Re-run all jobs" and a new run do not complete the same release
 
 ## License
 
